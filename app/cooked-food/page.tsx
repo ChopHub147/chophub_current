@@ -44,7 +44,7 @@ type CheckoutQuoteView = {
   fees: { deliveryFee: number; extraPickupFee: number; eveningDriverFee: number; totalDeliveryCharges: number };
 };
 
-type MealVendorOption = { id: number; name: string; price: number };
+type MealVendorOption = { id: number; name: string; price: number; addonPrices?: Record<string, number> };
 
 type DatabaseMeal = {
   id: number;
@@ -161,6 +161,7 @@ export default function CookedFoodPage() {
     { name: "Fried Plantain", price: 500 },
     { name: "Salad", price: 700 },
   ];
+  const riceStewSideOptions = [{ name: "Parboiled Beans", price: 500 }];
   const waterPrice = 500;
   const drinkOptions = [
     { name: "Coke", price: 500 },
@@ -193,7 +194,7 @@ export default function CookedFoodPage() {
       name: "Edikang Ikong",
       price: 5000,
       desc: "Fresh and delicious traditional vegetable soup loaded with assorted ingredients.",
-      image: "/edikanikong.jpeg",
+      image: "/edikanikong.png",
       type: "soup",
       available: true,
     },
@@ -282,7 +283,7 @@ export default function CookedFoodPage() {
       name: "Rice & Stew",
       price: 2000,
       desc: "Steamed rice with rich, flavorful stew and your choice of protein.",
-      image: "/rice_stew.jpg",
+      image: "/rice_and_chicken_stew.jpeg",
       type: "rice" as const,
     },
     {
@@ -315,9 +316,6 @@ export default function CookedFoodPage() {
     { id: 19, name: "Chicken Pepper Soup", price: 0, desc: "Chicken pepper soup.", image: "/chicken-pepper-soup.jpg", type: "pepper-soup", available: false },
     { id: 20, name: "Catfish Pepper Soup", price: 0, desc: "Catfish pepper soup.", image: "/catfish_peppersoup.jpeg", type: "pepper-soup", available: false },
     { id: 21, name: "Pasta with Chicken", price: 0, desc: "Pasta with chicken.", image: "/Chicken_Pasta.jpg", type: "special", available: false },
-    { id: 22, name: "Rice & Chicken Stew", price: 0, desc: "Steamed white rice served with chicken stew.", image: "/rice_and_chicken_stew.jpeg", type: "rice", available: false },
-    { id: 23, name: "Rice & Goat Meat Stew", price: 0, desc: "Steamed white rice served with goat meat stew.", image: "/rice_stew.jpg", type: "rice", available: false },
-    { id: 24, name: "Rice & Beef Stew", price: 0, desc: "Steamed white rice served with beef stew.", image: "/rice_stew.jpg", type: "rice", available: false },
     { id: 25, name: "Cooked Snails", price: 0, desc: "Cooked snails prepared with traditional seasoning.", image: "/cooked_snail.jpg", type: "soup", available: false },
     { id: 26, name: "Nkwobi", price: 0, desc: "Nkwobi.", image: "/NKWOBI.JPG", type: "meat", available: false },
     { id: 27, name: "Isi Ewu", price: 0, desc: "Isi Ewu.", image: "/isi_ewu.jpg", type: "meat", available: false },
@@ -369,10 +367,12 @@ export default function CookedFoodPage() {
           pasta: "Pasta",
           dessert: "Dessert",
           seafood: "Seafood",
+          special: "Special",
+          pecial: "Special",
         };
         const categories = [...new Set(meals.map((meal) => meal.category.trim()).filter(Boolean))]
           .sort((a, b) => a.localeCompare(b))
-          .map((category) => [category, categoryNames[category] ?? category.split(/[-_\\s]+/).filter(Boolean).map((part) => part.charAt(0).toUpperCase() + part.slice(1)).join(" ")] as [string, string]);
+          .map((category) => [category, categoryNames[category.toLowerCase()] ?? category.split(/[-_\\s]+/).filter(Boolean).map((part) => part.charAt(0).toUpperCase() + part.slice(1)).join(" ")] as [string, string]);
         setMealCategories(categories);
         const nextDishes = meals.map((meal) => ({
             id: meal.id,
@@ -433,10 +433,13 @@ export default function CookedFoodPage() {
   }, []);
 
   useEffect(() => {
-    if (window.location.hash === "#cart") {
-      const timeoutId = window.setTimeout(() => setIsCartOpen(true), 0);
-      return () => window.clearTimeout(timeoutId);
-    }
+    const openCartFromHash = () => {
+      if (window.location.hash === "#cart") setIsCartOpen(true);
+    };
+
+    openCartFromHash();
+    window.addEventListener("hashchange", openCartFromHash);
+    return () => window.removeEventListener("hashchange", openCartFromHash);
   }, []);
 
   useEffect(() => {
@@ -545,7 +548,12 @@ export default function CookedFoodPage() {
     const drinkCost = drinkOption
       ? drinkOption.price * (drink?.quantity || 0)
       : 0;
-    const proteinAddons = proteinOptions.filter(
+    const selectedVendorId = selectedVendorByDish[dish.id] ?? null;
+    const selectedVendor = dish.vendors?.find((vendor) => vendor.id === selectedVendorId);
+    const availableAddons = dish.name === "Rice & Stew"
+      ? [...proteinOptions, ...riceStewSideOptions]
+      : proteinOptions;
+    const proteinAddons = availableAddons.filter(
       (option) => (selectedProteins[option.name] || 0) > 0
     );
 
@@ -565,8 +573,6 @@ export default function CookedFoodPage() {
               .join(" + ")}${includesWater ? " + Water" : ""}${drinkLabel}`
           : `${dish.name}${includesWater ? " + Water" : ""}${drinkLabel}`;
 
-    const selectedVendorId = selectedVendorByDish[dish.id] ?? null;
-    const selectedVendor = dish.vendors?.find((vendor) => vendor.id === selectedVendorId);
     const vendorPrices = dish.vendors?.map((vendor) => vendor.price).filter((price) => Number.isFinite(price) && price > 0) ?? [];
     const baseMealPrice = selectedVendor?.price ?? (vendorPrices.length ? Math.min(...vendorPrices) : dish.price);
     if (!Number.isFinite(baseMealPrice) || baseMealPrice <= 0) {
@@ -585,7 +591,7 @@ export default function CookedFoodPage() {
             ? baseMealPrice +
               proteinAddons.reduce(
                 (sum, option) =>
-                  sum + option.price * selectedProteins[option.name],
+                  sum + (selectedVendor?.addonPrices?.[option.name] ?? option.price) * selectedProteins[option.name],
                 0
             ) +
             (includesWater ? waterPrice : 0) + drinkCost
@@ -822,7 +828,7 @@ export default function CookedFoodPage() {
       <header className="sticky top-0 z-50 bg-white/90 backdrop-blur border-b border-green-100">
         <div className="max-w-6xl mx-auto px-4 py-4 flex items-center justify-between">
           <Link href="/" className="flex items-center gap-2">
-            <img src="/Chop_icon.png" alt="ChopHub" className="h-10 w-10 rounded-full object-cover" />
+            <img src="/chop_icon.png" alt="ChopHub" className="h-10 w-10 rounded-full object-cover" />
             <span className="text-xl font-extrabold tracking-tight text-green-800">ChopHub</span>
           </Link>
 
@@ -1165,6 +1171,8 @@ export default function CookedFoodPage() {
                     {proteinOptions.map((protein) => {
                       const quantity =
                         selectedProtein[customizingDish.id]?.[protein.name] || 0;
+                      const selectedVendor = customizingDish.vendors?.find((vendor) => vendor.id === (selectedVendorByDish[customizingDish.id] ?? null));
+                      const proteinPrice = selectedVendor?.addonPrices?.[protein.name] ?? protein.price;
 
                       return (
                         <div
@@ -1172,7 +1180,7 @@ export default function CookedFoodPage() {
                           className="flex items-center justify-between rounded-lg border border-green-100 px-3 py-2.5"
                         >
                           <span className="text-sm">
-                            {protein.name} — ₦{protein.price.toLocaleString()}
+                            {protein.name} — ₦{proteinPrice.toLocaleString()}
                           </span>
                           <div className="flex items-center gap-2">
                             <button
@@ -1205,6 +1213,51 @@ export default function CookedFoodPage() {
                               }
                               className="h-8 w-8 rounded-full bg-green-100 text-green-900 hover:bg-green-200"
                               aria-label={`Add one portion of ${protein.name}`}
+                            >
+                              +
+                            </button>
+                          </div>
+                        </div>
+                      );
+                    })}
+                    {customizingDish.name === "Rice & Stew" && riceStewSideOptions.map((side) => {
+                      const quantity = selectedProtein[customizingDish.id]?.[side.name] || 0;
+                      const selectedVendor = customizingDish.vendors?.find((vendor) => vendor.id === (selectedVendorByDish[customizingDish.id] ?? null));
+                      const sidePrice = selectedVendor?.addonPrices?.[side.name] ?? side.price;
+
+                      return (
+                        <div
+                          key={side.name}
+                          className="flex items-center justify-between rounded-lg border border-green-100 px-3 py-2.5"
+                        >
+                          <span className="text-sm">{side.name} — ₦{sidePrice.toLocaleString()}</span>
+                          <div className="flex items-center gap-2">
+                            <button
+                              type="button"
+                              onClick={() => setSelectedProtein((prev) => ({
+                                ...prev,
+                                [customizingDish.id]: {
+                                  ...prev[customizingDish.id],
+                                  [side.name]: Math.max(0, quantity - 1),
+                                },
+                              }))}
+                              className="h-8 w-8 rounded-full bg-gray-100 hover:bg-gray-200"
+                              aria-label={`Remove one portion of ${side.name}`}
+                            >
+                              −
+                            </button>
+                            <span className="w-5 text-center font-medium">{quantity}</span>
+                            <button
+                              type="button"
+                              onClick={() => setSelectedProtein((prev) => ({
+                                ...prev,
+                                [customizingDish.id]: {
+                                  ...prev[customizingDish.id],
+                                  [side.name]: quantity + 1,
+                                },
+                              }))}
+                              className="h-8 w-8 rounded-full bg-green-100 text-green-900 hover:bg-green-200"
+                              aria-label={`Add one portion of ${side.name}`}
                             >
                               +
                             </button>
@@ -1475,7 +1528,7 @@ export default function CookedFoodPage() {
                       </select>
                     </div>
 
-                    <div className="rounded-lg bg-green-50 p-3 text-sm text-green-900">
+                    <div className="rounded-lg bg-green-50 p-2.5 text-xs leading-5 text-green-900">
                       <p className="font-semibold">Delivery price is calculated from your address and the pickup route.</p>
                       <p className="mt-1 text-green-800">Use the device location or enter your full address and area. Orders close at 8:00 pm; evening orders after 5:30 pm require an available driver.</p>
                       <p className="mt-1 text-green-800">Some meals are made to order. ChopHub will confirm the estimated preparation wait after checking availability; preparation starts after payment is confirmed.</p>
@@ -1549,6 +1602,9 @@ export default function CookedFoodPage() {
                       <label className="flex cursor-pointer items-start gap-2 text-sm"><input type="radio" name="paymentMethod" checked={paymentMethod === "paystack"} onChange={() => setPaymentMethod("paystack")} className="mt-1" /><span><strong>Pay online with Paystack</strong><span className="block text-gray-600">Secure card or supported payment options.</span><span className="mt-1 block text-amber-800">Paystack may add a processing fee depending on your payment method. The exact fee will be shown at Paystack checkout before you confirm payment.</span></span></label>
                       <label className="flex cursor-pointer items-start gap-2 text-sm"><input type="radio" name="paymentMethod" checked={paymentMethod === "bank_transfer"} onChange={() => setPaymentMethod("bank_transfer")} className="mt-1" /><span><strong>Bank transfer through WhatsApp</strong><span className="block text-gray-600">ChopHub will send account details and confirm payment.</span></span></label>
                     </fieldset>
+                    <p className="text-xs leading-5 text-gray-600">
+                      By continuing, you agree to our <Link href="/terms" className="font-semibold text-green-700 underline">Terms of Service</Link>, <Link href="/privacy" className="font-semibold text-green-700 underline">Privacy Policy</Link>, and <Link href="/refunds" className="font-semibold text-green-700 underline">Refund Policy</Link>.
+                    </p>
                   </div>
                 </>
               )}
@@ -1747,15 +1803,20 @@ export default function CookedFoodPage() {
               className="w-8 h-8 rounded-full object-cover"
             />
             <span className="text-white font-bold text-lg">
-              ChopHub Calabar
+              ChopHub
             </span>
           </div>
           <p className="text-sm mb-6">
             Authentic indigenous Calabar cuisine, delivered with love.
           </p>
           <p className="text-xs text-green-300">
-            © 2026 ChopHub Calabar. All rights reserved.
+            © 2026 ChopHub. All rights reserved.
           </p>
+          <nav className="mt-4 flex flex-wrap justify-center gap-x-5 gap-y-2 text-xs text-green-200" aria-label="Legal policies">
+            <Link href="/terms" className="hover:text-white hover:underline">Terms of Service</Link>
+            <Link href="/privacy" className="hover:text-white hover:underline">Privacy Policy</Link>
+            <Link href="/refunds" className="hover:text-white hover:underline">Refund Policy</Link>
+          </nav>
         </div>
       </footer>
     </div>

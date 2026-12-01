@@ -11,6 +11,7 @@ const menuLinks = [
   { label: "Cooked Food", href: "/cooked-food" },
   { label: "Groceries", href: "/foodstuff" },
   { label: "Fresh Food", href: "/fresh-food" },
+  { label: "Become a vendor", href: "/vendor/signup" },
   { label: "Full Menu", href: "/menu" },
   { label: "About", href: "/cooked-food#about" },
   { label: "Contact", href: "/#contact" },
@@ -62,7 +63,7 @@ export default function SiteNav() {
       <header className="border-b border-black/5 bg-white px-5 py-4 sm:px-8">
         <div className="mx-auto flex max-w-6xl items-center justify-between">
           <Link href="/" className="flex items-center gap-2.5">
-            <img src="/Chop_icon.png" alt="ChopHub" className="h-11 w-11 rounded-full object-cover" />
+            <img src="/chop_icon.png" alt="ChopHub" className="h-11 w-11 rounded-full object-cover" />
             <div className="leading-none">
               <span className="block text-[1.45rem] font-black tracking-tight text-[#073b23]">ChopHub</span>
             </div>
@@ -71,6 +72,7 @@ export default function SiteNav() {
             <Link href="/menu">Menu</Link>
             <Link href="/foodstuff">Groceries</Link>
             <Link href="/fresh-food">Fresh Food</Link>
+            <Link href="/vendor/signup">Sell with us</Link>
           </nav>
           <div className="flex items-center gap-4 text-[#10231b]">
             <button type="button" onClick={focusSearch} className="text-2xl" aria-label="Search for food or ingredients">⌕</button>

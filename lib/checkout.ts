@@ -50,7 +50,7 @@ export function verifyCheckoutQuote(token: unknown, address: unknown, area: unkn
 }
 
 const swallowPrices: Record<string, number> = { Garri: 800, Semo: 800, Poundo: 800, Wheat: 800, "Plantain Flour": 800, Fufu: 500 };
-const proteinPrices: Record<string, number> = { Chicken: 3500, "Goat Meat": 2500, Beef: 2500, Fish: 2000, "Fried Plantain": 500, Salad: 700 };
+const proteinPrices: Record<string, number> = { Chicken: 3500, "Goat Meat": 2500, Beef: 2500, Fish: 2000, "Fried Plantain": 500, Salad: 700, "Parboiled Beans": 500 };
 const drinkPrices: Record<string, number> = { Coke: 500, Water: 500, Malt: 1000, Hollandia: 3000, Sprite: 500, "Tiger Nuts": 1500, "Pineapple Juice": 2000, Heniken: 1500, Star: 1500, Stout: 1500, Desperado: 1500 };
 
 export function lagosMinutesNow() {
@@ -71,7 +71,7 @@ function validCoordinate(value: unknown, min: number, max: number): value is num
   return typeof value === "number" && Number.isFinite(value) && value >= min && value <= max;
 }
 
-function parseMealUnitPrice(meal: { id: number; name: string; price: number; category: string }, item: CheckoutInputItem) {
+function parseMealUnitPrice(meal: { id: number; name: string; price: number; category: string }, item: CheckoutInputItem, addonPrices: Record<string, number> = {}) {
   const baseName = meal.name;
   if (item.name !== baseName && !item.name.startsWith(`${baseName} + `)) throw new CheckoutError(`The saved options for ${baseName} are invalid. Please refresh your cart.`);
   const extras = item.name === baseName ? [] : item.name.slice(baseName.length + 3).split(" + ");
@@ -92,10 +92,11 @@ function parseMealUnitPrice(meal: { id: number; name: string; price: number; cat
       if (hasWater) throw new CheckoutError(`Invalid meal option for ${baseName}.`);
       price += 500; hasWater = true; continue;
     }
-    const protein = /^(Chicken|Goat Meat|Beef|Fish|Fried Plantain|Salad) x([1-9]\d?)$/.exec(extra);
+    const protein = /^(Chicken|Goat Meat|Beef|Fish|Fried Plantain|Salad|Parboiled Beans) x([1-9]\d?)$/.exec(extra);
     if (protein) {
       if (!category.includes("rice")) throw new CheckoutError(`Invalid meal option for ${baseName}.`);
-      price += proteinPrices[protein[1]] * Number(protein[2]); continue;
+      if (protein[1] === "Parboiled Beans" && baseName !== "Rice & Stew") throw new CheckoutError(`Parboiled Beans are only available with Rice & Stew.`);
+      price += (addonPrices[protein[1]] ?? proteinPrices[protein[1]]) * Number(protein[2]); continue;
     }
     const drink = /^(.+?) x([1-9]\d?)$/.exec(extra);
     if (drink && Object.hasOwn(drinkPrices, drink[1])) { price += drinkPrices[drink[1]] * Number(drink[2]); continue; }
@@ -132,12 +133,13 @@ export async function priceCheckoutItems(input: unknown, selectedVendorByItem: R
   const [meals, products, mealVendorPrices, activeVendors] = await Promise.all([
     mealIds.length ? supabaseAdminRequest<Array<{ id: number; name: string; price: number; category: string; available: boolean }>>(`meals?id=in.(${mealIds.join(",")})&select=id,name,price,category,available`) : Promise.resolve([]),
     loadProducts(),
-    mealIds.length && selectedMealVendorIds.length ? supabaseAdminRequest<Array<{ vendor_id: number; meal_id: number; price: number | null; available_days: string[] | null }>>(`vendor_meals?meal_id=in.(${mealIds.join(",")})&vendor_id=in.(${selectedMealVendorIds.join(",")})&select=vendor_id,meal_id,price,available_days`) : Promise.resolve([]),
+    mealIds.length && selectedMealVendorIds.length ? supabaseAdminRequest<Array<{ vendor_id: number; meal_id: number; price: number | null; addon_prices: Record<string, number> | null; available_days: string[] | null }>>(`vendor_meals?meal_id=in.(${mealIds.join(",")})&vendor_id=in.(${selectedMealVendorIds.join(",")})&select=vendor_id,meal_id,price,addon_prices,available_days`) : Promise.resolve([]),
     selectedMealVendorIds.length ? supabaseAdminRequest<Array<{ id: number; active: boolean }>>(`vendors?id=in.(${selectedMealVendorIds.join(",")})&active=eq.true&select=id,active`) : Promise.resolve([]),
   ]);
   const mealById = new Map(meals.map((meal) => [String(meal.id), meal]));
   const productById = new Map(products.map((product) => [product.id, product]));
   const vendorPriceByMeal = new Map(mealVendorPrices.filter((assignment) => (assignment.available_days ?? ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"]).includes(currentServiceDay())).map((assignment) => [`${assignment.vendor_id}:${assignment.meal_id}`, assignment.price]));
+  const vendorAddonPricesByMeal = new Map(mealVendorPrices.filter((assignment) => (assignment.available_days ?? ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"]).includes(currentServiceDay())).map((assignment) => [`${assignment.vendor_id}:${assignment.meal_id}`, assignment.addon_prices ?? {}]));
   const activeVendorIds = new Set(activeVendors.map((vendor) => vendor.id));
   const pricedItems = items.map((item) => {
     const mealId = /^([0-9]+)(?:-|$)/.exec(item.id)?.[1];
@@ -145,7 +147,7 @@ export async function priceCheckoutItems(input: unknown, selectedVendorByItem: R
       const meal = mealById.get(mealId);
       if (!meal || !meal.available) throw new CheckoutError(`${meal?.name || "A meal in your cart"} is no longer available.`, 409);
       if (!item.vendorId && allowUnassignedMealPricing) {
-        return { ...item, price: Number(meal.price), name: item.name, isMeal: true };
+        return { ...item, price: parseMealUnitPrice(meal, item), name: item.name, isMeal: true };
       }
       if (!item.vendorId) throw new CheckoutError(`Choose a vendor for ${meal.name} before ordering.`, 409);
       let vendorPrice = meal.price;
@@ -153,7 +155,8 @@ export async function priceCheckoutItems(input: unknown, selectedVendorByItem: R
       if (!activeVendorIds.has(item.vendorId) || assignmentPrice === undefined) throw new CheckoutError(`That vendor is no longer available for ${meal.name}. Please choose another vendor.`, 409);
       vendorPrice = assignmentPrice === null ? meal.price : Number(assignmentPrice);
       if (!Number.isFinite(vendorPrice) || vendorPrice <= 0) throw new CheckoutError(`That vendor has not set a valid price for ${meal.name}. Please choose another vendor.`, 409);
-      return { ...item, price: parseMealUnitPrice({ ...meal, price: vendorPrice }, item), name: item.name, isMeal: true };
+      const addonPrices = vendorAddonPricesByMeal.get(`${item.vendorId}:${meal.id}`) ?? {};
+      return { ...item, price: parseMealUnitPrice({ ...meal, price: vendorPrice }, item, addonPrices), name: item.name, isMeal: true };
     }
     const product = productById.get(item.id);
     if (!product || product.stock_status === "unavailable") throw new CheckoutError(`${product?.name || "A product in your cart"} is no longer available.`, 409);

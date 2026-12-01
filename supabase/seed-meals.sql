@@ -1,6 +1,9 @@
 -- Seed ChopHub's current menu into the meals table.
 -- Run this in Supabase SQL Editor after creating the meals table.
 
+delete from public.meals
+where id in (17, 22, 23, 24);
+
 insert into public.meals (id, name, description, price, image, category, available, vendor_name)
 values
   (1, 'Afang Soup', 'Rich traditional Afang soup prepared with fresh ingredients and assorted proteins.', 5000, '/afang.jpeg', 'soup-swallow', true, 'ChopHub'),
@@ -19,14 +22,10 @@ values
   (14, 'Shawarma', 'The King''s Shawarma, generously filled and freshly prepared.', 6500, '/sharwama.jpeg', 'meat', true, 'ChopHub'),
   (15, 'Parfait', 'A creamy, layered parfait treat.', 5000, '/Parfait.webp', 'dessert', true, 'ChopHub'),
   (16, 'Abáchà', 'Traditional African salad prepared with delicious local ingredients.', 4000, '/abacha.JPG', 'dessert', true, 'ChopHub'),
-  (17, 'Plain/White Rice', 'Plain white rice.', 0, '/Long-grain_rice.webp', 'rice', false, 'ChopHub'),
   (18, 'Goat Meat Pepper Soup', 'Goat meat pepper soup.', 0, '/goat_peppersoup.jpeg', 'pepper-soup', false, 'ChopHub'),
   (19, 'Chicken Pepper Soup', 'Chicken pepper soup.', 0, '/chicken-pepper-soup.jpg', 'pepper-soup', false, 'ChopHub'),
   (20, 'Catfish Pepper Soup', 'Catfish pepper soup.', 0, '/catfish_peppersoup.jpeg', 'pepper-soup', false, 'ChopHub'),
   (21, 'Pasta with Chicken', 'Pasta with chicken.', 0, '/Chicken_Pasta.jpg', 'pasta', false, 'ChopHub'),
-  (22, 'Rice & Chicken Stew', 'Steamed white rice served with chicken stew.', 0, '/rice_and_chicken_stew.jpeg', 'rice', false, 'ChopHub'),
-  (23, 'Rice & Goat Meat Stew', 'Steamed white rice served with goat meat stew.', 0, '/rice_stew.jpg', 'rice', false, 'ChopHub'),
-  (24, 'Rice & Beef Stew', 'Steamed white rice served with beef stew.', 0, '/rice_stew.jpg', 'rice', false, 'ChopHub'),
   (25, 'Cooked Snails', 'Cooked snails prepared with traditional seasoning.', 0, '/cooked_snail.jpg', 'seafood', false, 'ChopHub'),
   (26, 'Nkwobi', 'Nkwobi.', 0, '/NKWOBI.JPG', 'meat', false, 'ChopHub'),
   (27, 'Isi Ewu', 'Isi Ewu.', 0, '/isi_ewu.jpg', 'meat', false, 'ChopHub'),

@@ -32,9 +32,13 @@ type RiderStatus =
 
 const GREEN = "#07833F";
 type RiderIdentity = { id: number; name: string; phone: string; availability?: "available" | "busy" | "offline" };
+type RiderEarnings = {
+  balance: { totalEarned: number; totalPaid: number; available: number };
+  entries: Array<{ id: number; order_id: number | null; entry_type: string; amount: number | string; description: string; created_at: string }>;
+};
 
 function naira(value: number | null | undefined) {
-  return `₦${Number(value || 0).toLocaleString("en-NG")}`;
+  return `₦${Number(value || 0).toLocaleString("en-NG", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 }
 
 function getStatusLabel(status: string | null | undefined) {
@@ -95,6 +99,8 @@ export default function RiderPage() {
   const [loading, setLoading] = useState(true);
   const [authChecked, setAuthChecked] = useState(false);
   const [rider, setRider] = useState<RiderIdentity | null>(null);
+  const [earnings, setEarnings] = useState<RiderEarnings | null>(null);
+  const [earningsError, setEarningsError] = useState("");
   const [updating, setUpdating] = useState(false);
   const [online, setOnline] = useState(false);
   const [screen, setScreen] = useState<
@@ -157,6 +163,22 @@ export default function RiderPage() {
       .catch((reason) => setError(reason instanceof Error ? reason.message : "Could not check rider sign-in status"))
       .finally(() => setAuthChecked(true));
   }, [loadOrders]);
+
+  useEffect(() => {
+    if (!rider || screen !== "earnings") return;
+    let active = true;
+    fetch("/api/rider/earnings", { cache: "no-store" })
+      .then(async (response) => {
+        const result = await response.json() as RiderEarnings & { error?: string };
+        if (!response.ok) throw new Error(result.error || "Rider earnings could not be loaded.");
+        return result;
+      })
+      .then((result) => { if (active) setEarnings(result); })
+      .catch((reason: unknown) => {
+        if (active) setEarningsError(reason instanceof Error ? reason.message : "Rider earnings could not be loaded.");
+      });
+    return () => { active = false; };
+  }, [rider, screen]);
 
   const activeOrders = useMemo(() => {
     return orders.filter(
@@ -277,16 +299,6 @@ export default function RiderPage() {
     currentOrder
       ? getNextAction(currentOrder.status)
       : null;
-
-  const totalEarnings = completedOrders.reduce(
-    (sum, order) =>
-      sum +
-      Number(
-        order.delivery_fee ||
-          0
-      ),
-    0
-  );
 
   if (!authChecked) {
     return <main className="flex min-h-screen items-center justify-center bg-[#f3f8f3] px-5 text-sm font-medium text-slate-600">Checking rider sign-in…</main>;
@@ -792,67 +804,34 @@ export default function RiderPage() {
                 }}
               >
                 <p className="text-sm opacity-80">
-                  Total delivery earnings
+                  Available for payout
                 </p>
 
                 <p className="mt-2 text-4xl font-bold">
-                  {naira(totalEarnings)}
+                  {naira(earnings?.balance.available)}
                 </p>
 
                 <p className="mt-2 text-sm opacity-80">
-                  {completedOrders.length} completed
-                  deliveries
+                  {completedOrders.length} completed deliveries · {naira(earnings?.balance.totalEarned)} earned
                 </p>
               </div>
 
               <div className="rounded-3xl border p-5">
                 <h2 className="font-bold">
-                  Delivery history
+                  Earnings activity
                 </h2>
-
-                {completedOrders.length ===
-                0 ? (
+                <p className="mt-1 text-xs text-gray-500">Credits appear after an order is both paid and delivered. Payouts are recorded by ChopHub after bank transfer.</p>
+                <div className="mt-3 grid grid-cols-2 gap-3 text-sm">
+                  <p>Total earned<strong className="mt-1 block">{naira(earnings?.balance.totalEarned)}</strong></p>
+                  <p>Total paid out<strong className="mt-1 block">{naira(earnings?.balance.totalPaid)}</strong></p>
+                </div>
+                {earningsError && <p role="alert" className="mt-3 text-sm text-red-700">{earningsError}</p>}
+                {!earningsError && !earnings ? <p className="mt-4 text-sm text-gray-500">Loading earnings...</p> : null}
+                {earnings && earnings.entries.length === 0 ? (
                   <p className="mt-4 text-sm text-gray-500">
-                    No completed deliveries yet.
+                    No earnings or payouts recorded yet.
                   </p>
-                ) : (
-                  <div className="mt-4 space-y-3">
-                    {completedOrders.map(
-                      (order) => (
-                        <div
-                          key={String(
-                            order.id
-                          )}
-                          className="flex items-center justify-between border-b pb-3 last:border-0"
-                        >
-                          <div>
-                            <p className="font-semibold">
-                              Order #
-                              {order.id}
-                            </p>
-
-                            <p className="text-xs text-gray-500">
-                              {
-                                order.customer_name
-                              }
-                            </p>
-                          </div>
-
-                          <p
-                            className="font-bold"
-                            style={{
-                              color: GREEN,
-                            }}
-                          >
-                            {naira(
-                              order.delivery_fee
-                            )}
-                          </p>
-                        </div>
-                      )
-                    )}
-                  </div>
-                )}
+                ) : earnings && <ul className="mt-4 space-y-3">{earnings.entries.map((entry) => <li key={entry.id} className="flex items-center justify-between gap-3 border-b pb-3 last:border-0"><span><strong className="block">{entry.description}</strong><time className="text-xs text-gray-500">{new Date(entry.created_at).toLocaleString()}</time></span><strong className={Number(entry.amount) < 0 ? "text-gray-600" : "text-green-800"}>{naira(Number(entry.amount))}</strong></li>)}</ul>}
               </div>
             </>
           )}

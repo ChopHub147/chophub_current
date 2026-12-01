@@ -41,13 +41,29 @@ export async function GET(request: Request) {
     return NextResponse.json({ error: "A valid product section is required" }, { status: 400 });
   }
   let products: Array<Record<string, unknown>>;
+  let removedProducts: Array<Record<string, unknown>> = [];
   try {
-    products = await supabaseAdminRequest(`products?select=id,name,description,category,subcategory,section,unit,price,image,stock_status,variant_options&section=eq.${section}&order=id.asc`);
+    products = await supabaseAdminRequest(`products?select=id,name,description,category,subcategory,section,unit,price,image,stock_status,variant_options&section=eq.${section}&is_deleted=eq.false&order=id.asc`);
   } catch {
-    const legacyProducts = await supabaseAdminRequest<Array<Record<string, unknown>>>(`products?select=id,name,description,category,section,unit,price,image,stock_status&section=eq.${section}&order=id.asc`);
-    products = legacyProducts.map((product) => ({ ...product, subcategory: "", variant_options: [] }));
+    try {
+      products = await supabaseAdminRequest(`products?select=id,name,description,category,subcategory,section,unit,price,image,stock_status&section=eq.${section}&is_deleted=eq.false&order=id.asc`);
+      products = products.map((product) => ({ ...product, variant_options: [] }));
+    } catch {
+      try {
+        const legacyProducts = await supabaseAdminRequest<Array<Record<string, unknown>>>(`products?select=id,name,description,category,subcategory,section,unit,price,image,stock_status&section=eq.${section}&order=id.asc`);
+        products = legacyProducts.map((product) => ({ ...product, variant_options: [] }));
+      } catch {
+        const legacyProducts = await supabaseAdminRequest<Array<Record<string, unknown>>>(`products?select=id,name,description,category,section,unit,price,image,stock_status&section=eq.${section}&order=id.asc`);
+        products = legacyProducts.map((product) => ({ ...product, subcategory: "", variant_options: [] }));
+      }
+    }
   }
-  return NextResponse.json(products, {
+  try {
+    removedProducts = await supabaseAdminRequest(`products?select=id,name,section&section=eq.${section}&is_deleted=eq.true&order=id.asc`);
+  } catch {
+    removedProducts = [];
+  }
+  return NextResponse.json([...products, ...removedProducts.map((product) => ({ ...product, is_deleted: true }))], {
     headers: { "Cache-Control": "no-store, max-age=0" },
   });
 }

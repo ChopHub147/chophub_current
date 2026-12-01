@@ -1,10 +1,13 @@
 import { NextResponse } from "next/server";
 import { supabaseAdminRequest } from "@/lib/supabase-admin";
 import { cookies } from "next/headers";
-import { adminCookieName, agentCookieName, isValidAdminSession, isValidAgentSession } from "@/lib/admin-auth";
+import { adminCookieName, agentCookieName, isValidAdminSession } from "@/lib/admin-auth";
+import { getAuthenticatedAgent } from "@/lib/agent-auth";
 import { customerCookieName, readCustomerSession } from "@/lib/customer-auth";
 import { randomUUID } from "node:crypto";
 import { CheckoutError, verifyCheckoutQuote, priceCheckoutItems } from "@/lib/checkout";
+import { canDeleteReviewedOrder, getOrderReviewReasons, type OrderReviewRecord } from "@/lib/order-review";
+import { confirmOrderPayment, updateOrderWithAudit } from "@/lib/order-status-audit";
 
 type OrderRequest = {
   customerName?: unknown;
@@ -112,7 +115,7 @@ export async function POST(request: Request) {
     try {
       await supabaseAdminRequest("order_items", {
         method: "POST",
-        body: JSON.stringify(items.map((item) => ({ order_id: order.id, product_id: item.id, product_name: item.name, meal_name: item.name, price: item.price, unit_price: item.price, quantity: item.quantity }))),
+        body: JSON.stringify(items.map((item) => ({ order_id: order.id, product_id: item.id, vendor_id: item.vendorId ?? null, product_name: item.name, meal_name: item.name, price: item.price, unit_price: item.price, quantity: item.quantity }))),
       });
     } catch (error) {
       await supabaseAdminRequest(`orders?id=eq.${order.id}`, { method: "DELETE" }).catch(() => undefined);
@@ -155,7 +158,8 @@ export async function GET() {
   const cookieStore = await cookies();
   const adminSession = cookieStore.get(adminCookieName)?.value;
   const agentSession = cookieStore.get(agentCookieName)?.value;
-  const isAgent = isValidAgentSession(agentSession);
+  const agent = await getAuthenticatedAgent(agentSession);
+  const isAgent = Boolean(agent);
   const isAdmin = !isAgent && isValidAdminSession(adminSession);
 
   if (!isAdmin && !isAgent) {
@@ -166,18 +170,21 @@ export async function GET() {
     await supabaseAdminRequest<Array<Record<string, unknown>>>(
       "orders?select=*&order=created_at.desc"
     );
+  const visibleOrders = isAgent
+    ? orders.filter((order) => !order.assigned_agent_id || Number(order.assigned_agent_id) === agent?.id)
+    : orders;
 
   try {
     const events =
       await supabaseAdminRequest<Array<Record<string, unknown>>>(
-        "order_events?select=*&order=created_at.desc"
+        "order_events?select=*&order=created_at.desc,id.desc"
       );
 
     if (isAgent) {
       const items = await supabaseAdminRequest<Array<Record<string, unknown>>>(
         "order_items?select=id,order_id,product_name,quantity&order=order_id.asc"
       );
-      return NextResponse.json(orders.map((order) => ({
+      return NextResponse.json(visibleOrders.map((order) => ({
         id: order.id,
         customer_name: order.customer_name,
         customer_phone: order.customer_phone,
@@ -188,6 +195,8 @@ export async function GET() {
         rider_id: order.rider_id,
         rider_name: order.rider_name,
         rider_phone: order.rider_phone,
+        assigned_agent_id: order.assigned_agent_id,
+        assigned_agent_name: order.assigned_agent_name,
         attention_reason: order.attention_reason,
         payment_status: order.payment_status,
         created_at: order.created_at,
@@ -197,14 +206,14 @@ export async function GET() {
     }
 
     return NextResponse.json(
-      orders.map((order) => ({
+      visibleOrders.map((order) => ({
         ...order,
         events: events.filter((event) => event.order_id === order.id),
       }))
     );
   } catch {
     if (isAgent) {
-      return NextResponse.json(orders.map((order) => ({
+      return NextResponse.json(visibleOrders.map((order) => ({
         id: order.id,
         customer_name: order.customer_name,
         customer_phone: order.customer_phone,
@@ -215,6 +224,8 @@ export async function GET() {
         rider_id: order.rider_id,
         rider_name: order.rider_name,
         rider_phone: order.rider_phone,
+        assigned_agent_id: order.assigned_agent_id,
+        assigned_agent_name: order.assigned_agent_name,
         attention_reason: order.attention_reason,
         payment_status: order.payment_status,
         created_at: order.created_at,
@@ -230,14 +241,15 @@ export async function PATCH(request: Request) {
   const cookieStore = await cookies();
   const adminSession = cookieStore.get(adminCookieName)?.value;
   const agentSession = cookieStore.get(agentCookieName)?.value;
-  const isAgent = isValidAgentSession(agentSession);
+  const agent = await getAuthenticatedAgent(agentSession);
+  const isAgent = Boolean(agent);
   const isAdmin = !isAgent && isValidAdminSession(adminSession);
 
   if (!isAdmin && !isAgent) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
 
-  const body = (await request.json()) as {
+  let body: {
     id?: unknown;
     status?: unknown;
     riderId?: unknown;
@@ -246,28 +258,28 @@ export async function PATCH(request: Request) {
     attentionReason?: unknown;
     eventType?: unknown;
     note?: unknown;
+    reason?: unknown;
     paymentStatus?: unknown;
+    receivedAmount?: unknown;
+    assignedAgentId?: unknown;
   };
+  try {
+    body = (await request.json()) as typeof body;
+  } catch {
+    return NextResponse.json({ error: "A valid JSON order update is required." }, { status: 400 });
+  }
 
-  const id = typeof body.id === "number" ? body.id : null;
+  const id = typeof body.id === "number" && Number.isSafeInteger(body.id) && body.id > 0 ? body.id : null;
 
   if (isAgent) {
-    const allowedKeys = new Set(["id", "status", "riderId", "eventType", "note"]);
-    const allowedStatuses = new Set<OrderStatus>([
-      "vendor_confirmation",
-      "vendors_confirmed",
-      "rider_assigned",
-      "pickup_in_progress",
-      "items_collected",
-      "out_for_delivery",
-      "delivered",
-    ]);
+    const allowedKeys = new Set(["id", "status", "riderId", "eventType", "note", "reason"]);
     if (
       Object.keys(body).some((key) => !allowedKeys.has(key)) ||
-      (body.status !== undefined && (typeof body.status !== "string" || !allowedStatuses.has(body.status as OrderStatus))) ||
+      (body.status !== undefined && (typeof body.status !== "string" || !orderStatuses.includes(body.status as OrderStatus))) ||
       (body.riderId !== undefined && body.riderId !== null && typeof body.riderId !== "number") ||
       (body.eventType !== undefined && (typeof body.eventType !== "string" || body.eventType.length > 80)) ||
-      (body.note !== undefined && (typeof body.note !== "string" || body.note.length > 500))
+      (body.note !== undefined && (typeof body.note !== "string" || body.note.length > 500)) ||
+      (body.reason !== undefined && (typeof body.reason !== "string" || body.reason.length > 500))
     ) {
       return NextResponse.json({ error: "Staff can only update dispatch status and rider assignment." }, { status: 403 });
     }
@@ -277,10 +289,22 @@ export async function PATCH(request: Request) {
     typeof body.status === "string"
       ? (body.status as OrderStatus)
       : null;
+  const hasRiderId = Object.prototype.hasOwnProperty.call(body, "riderId");
+  const hasAssignedAgentId = Object.prototype.hasOwnProperty.call(body, "assignedAgentId");
+  const assignedAgentId = body.assignedAgentId === null
+    ? null
+    : typeof body.assignedAgentId === "number" &&
+        Number.isSafeInteger(body.assignedAgentId) &&
+        body.assignedAgentId > 0
+      ? body.assignedAgentId
+      : undefined;
 
   if (
     id === null ||
-    (status !== null && !orderStatuses.includes(status))
+    (status !== null && !orderStatuses.includes(status)) ||
+    (hasRiderId && body.riderId !== null &&
+      (typeof body.riderId !== "number" || !Number.isSafeInteger(body.riderId) || body.riderId < 1)) ||
+    (hasAssignedAgentId && (!isAdmin || assignedAgentId === undefined))
   ) {
     return NextResponse.json(
       { error: "A valid order id and operation are required" },
@@ -288,25 +312,76 @@ export async function PATCH(request: Request) {
     );
   }
 
-  const hasRiderId = Object.prototype.hasOwnProperty.call(body, "riderId");
   const needsFulfilmentPermission = hasRiderId || (status !== null && !["new", "cancelled", "exception"].includes(status));
-  const shouldLoadPayment = needsFulfilmentPermission || body.paymentStatus === "paid";
-  let currentPayment: { payment_method: string | null; payment_status: string | null } | undefined;
-  if (shouldLoadPayment) {
-    const [paymentOrder] = await supabaseAdminRequest<Array<{ id: number; payment_method: string | null; payment_status: string | null }>>(
-      `orders?id=eq.${id}&select=id,payment_method,payment_status`
-    );
-    if (!paymentOrder) return NextResponse.json({ error: "Order not found" }, { status: 404 });
-    currentPayment = paymentOrder;
+  const [currentOrder] = await supabaseAdminRequest<Array<{
+    id: number;
+    status: OrderStatus;
+    total_amount: number;
+    payment_method: string | null;
+    payment_status: string | null;
+    rider_id: number | null;
+    rider_name: string | null;
+    rider_phone: string | null;
+    assigned_agent_id: number | null;
+    assigned_agent_name: string | null;
+  }>>(`orders?id=eq.${id}&select=id,status,total_amount,payment_method,payment_status,rider_id,rider_name,rider_phone,assigned_agent_id,assigned_agent_name`);
+  if (!currentOrder) return NextResponse.json({ error: "Order not found" }, { status: 404 });
+  if (isAgent && currentOrder.assigned_agent_id && currentOrder.assigned_agent_id !== agent?.id) {
+    return NextResponse.json({ error: `This order is being handled by ${currentOrder.assigned_agent_name || "another agent"}.` }, { status: 409 });
   }
-  if (needsFulfilmentPermission && currentPayment?.payment_status && currentPayment.payment_status !== "paid") {
+  if (needsFulfilmentPermission && currentOrder.payment_status && currentOrder.payment_status !== "paid") {
     return NextResponse.json({ error: "Confirm payment before starting vendor or rider fulfilment." }, { status: 409 });
   }
   if (body.paymentStatus !== undefined && body.paymentStatus !== "paid") {
     return NextResponse.json({ error: "The only manual payment action is confirming a received bank transfer." }, { status: 400 });
   }
-  if (body.paymentStatus === "paid" && (currentPayment?.payment_method !== "bank_transfer" || currentPayment.payment_status !== "pending")) {
+  if (body.receivedAmount !== undefined && body.paymentStatus !== "paid") {
+    return NextResponse.json({ error: "Received amount is accepted only when confirming the bank transfer." }, { status: 400 });
+  }
+  if (body.paymentStatus === "paid" && (currentOrder.payment_method !== "bank_transfer" || currentOrder.payment_status !== "pending")) {
     return NextResponse.json({ error: "Only a pending bank transfer can be confirmed manually." }, { status: 409 });
+  }
+  if (body.paymentStatus === "paid") {
+    if (typeof body.receivedAmount !== "number" || !Number.isFinite(body.receivedAmount) || body.receivedAmount <= 0) {
+      return NextResponse.json({ error: "Enter the amount actually received from the customer." }, { status: 400 });
+    }
+    if (Math.round(body.receivedAmount * 100) !== Math.round(Number(currentOrder.total_amount) * 100)) {
+      return NextResponse.json({ error: "The received amount must match the full order total before confirming payment." }, { status: 409 });
+    }
+    try {
+      const result = await confirmOrderPayment({
+        orderId: id,
+        expectedStatus: currentOrder.status,
+        amountReceived: body.receivedAmount,
+        actor: { type: "admin", id: null, name: "Admin" },
+        note: typeof body.note === "string" && body.note.trim()
+          ? body.note.trim()
+          : "ChopHub manually confirmed the full bank transfer.",
+      });
+      return NextResponse.json(result);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : "Unknown payment confirmation failure";
+      console.error("Could not confirm bank transfer", error);
+      if (message.includes("Order not found")) return NextResponse.json({ error: "Order not found" }, { status: 404 });
+      if (message.includes("Order changed") || message.includes("Only a pending") || message.includes("match the full order total")) {
+        return NextResponse.json({ error: message }, { status: 409 });
+      }
+      return NextResponse.json({ error: "Payment confirmation failed. Refresh and verify the transfer before trying again." }, { status: 500 });
+    }
+  }
+
+  let assignedAgentName = "";
+  if (hasAssignedAgentId && assignedAgentId !== null) {
+    const [assignedAgent] = await supabaseAdminRequest<Array<{
+      id: number;
+      name: string;
+      email_verified_at: string | null;
+      account_status: string;
+    }>>(`agent_accounts?id=eq.${assignedAgentId}&select=id,name,email_verified_at,account_status&limit=1`);
+    if (!assignedAgent || !assignedAgent.email_verified_at || assignedAgent.account_status !== "approved") {
+      return NextResponse.json({ error: "Choose an approved agent to own this order." }, { status: 409 });
+    }
+    assignedAgentName = assignedAgent.name;
   }
 
   /*
@@ -330,26 +405,14 @@ export async function PATCH(request: Request) {
     | null = null;
 
   let riderUpdates: Record<string, unknown> = {};
+  const ridersToRelease: number[] = [];
+  let riderToOccupy: number | null = null;
 
   if (hasRiderId) {
     /*
      * Get the current order so we know whether another
      * rider is already assigned.
      */
-    const currentOrders =
-      await supabaseAdminRequest<Array<Record<string, unknown>>>(
-        `orders?id=eq.${id}&select=id,rider_id,rider_name,rider_phone`
-      );
-
-    const currentOrder = currentOrders[0];
-
-    if (!currentOrder) {
-      return NextResponse.json(
-        { error: "Order not found" },
-        { status: 404 }
-      );
-    }
-
     const previousRiderId =
       typeof currentOrder.rider_id === "number"
         ? currentOrder.rider_id
@@ -374,15 +437,7 @@ export async function PATCH(request: Request) {
      */
     if (newRiderId === null) {
       if (previousRiderId !== null) {
-        await supabaseAdminRequest(
-          `riders?id=eq.${previousRiderId}`,
-          {
-            method: "PATCH",
-            body: JSON.stringify({
-              availability: "available",
-            }),
-          }
-        );
+        ridersToRelease.push(previousRiderId);
 
         riderAssignmentEvent = {
           order_id: id,
@@ -453,15 +508,7 @@ export async function PATCH(request: Request) {
         previousRiderId !== null &&
         previousRiderId !== newRider.id
       ) {
-        await supabaseAdminRequest(
-          `riders?id=eq.${previousRiderId}`,
-          {
-            method: "PATCH",
-            body: JSON.stringify({
-              availability: "available",
-            }),
-          }
-        );
+        ridersToRelease.push(previousRiderId);
       }
 
       /*
@@ -469,15 +516,7 @@ export async function PATCH(request: Request) {
        * MARK NEW RIDER BUSY
        * -------------------------------------------------------
        */
-      await supabaseAdminRequest(
-        `riders?id=eq.${newRider.id}`,
-        {
-          method: "PATCH",
-          body: JSON.stringify({
-            availability: "busy",
-          }),
-        }
-      );
+      riderToOccupy = newRider.id;
 
       /*
        * -------------------------------------------------------
@@ -523,6 +562,12 @@ export async function PATCH(request: Request) {
 
     ...(status ? { status } : {}),
     ...(body.paymentStatus === "paid" ? { payment_status: "paid", payment_confirmed_at: new Date().toISOString(), status: "new" } : {}),
+    ...(hasAssignedAgentId
+      ? {
+          assigned_agent_id: assignedAgentId,
+          assigned_agent_name: assignedAgentName,
+        }
+      : {}),
 
     /*
      * These are retained for compatibility with your
@@ -563,74 +608,133 @@ export async function PATCH(request: Request) {
    * ---------------------------------------------------------
    */
 
-  const orders =
-    Object.keys(updates).length > 0
-      ? await supabaseAdminRequest<Array<Record<string, unknown>>>(
-          `orders?id=eq.${id}`,
-          {
+  const actor = agent
+    ? { type: "agent" as const, id: agent.id, name: agent.name }
+    : { type: "admin" as const, id: null, name: "Admin" };
+  const eventType =
+    typeof body.eventType === "string"
+      ? body.eventType
+      : riderAssignmentEvent?.event_type ?? "";
+  const note =
+    typeof body.note === "string"
+      ? body.note.trim()
+      : riderAssignmentEvent?.note ?? "";
+
+  try {
+    const result = await updateOrderWithAudit({
+      orderId: id,
+      expectedStatus: currentOrder.status,
+      updates,
+      actor,
+      eventType,
+      note,
+      reason: typeof body.reason === "string" ? body.reason.trim() : "",
+    });
+
+    try {
+      await Promise.all([
+        ...ridersToRelease.map((riderId) =>
+          supabaseAdminRequest(`riders?id=eq.${riderId}`, {
             method: "PATCH",
-            headers: {
-              Prefer: "return=representation",
-            },
-            body: JSON.stringify(updates),
-          }
-        )
-      : [];
+            body: JSON.stringify({ availability: "available" }),
+          })
+        ),
+        ...(riderToOccupy === null
+          ? []
+          : [
+              supabaseAdminRequest(`riders?id=eq.${riderToOccupy}`, {
+                method: "PATCH",
+                body: JSON.stringify({ availability: "busy" }),
+              }),
+            ]),
+      ]);
+    } catch (availabilityError) {
+      console.error("Order updated but rider availability could not be synchronized", {
+        orderId: id,
+        error: availabilityError,
+      });
+      return NextResponse.json({
+        error: "The order was updated, but rider availability could not be synchronized. Refresh and check the rider list.",
+        order: result.order,
+        event: result.event,
+      }, { status: 500 });
+    }
 
-  /*
-   * ---------------------------------------------------------
-   * SAVE MANUAL EVENT
-   * ---------------------------------------------------------
-   */
+    return NextResponse.json({
+      order: result.order,
+      event: result.event,
+    });
+  } catch (error) {
+    const message = error instanceof Error ? error.message : "Unknown order update failure";
+    console.error("Could not save audited order update", error);
+    if (message.includes("Order not found")) return NextResponse.json({ error: "Order not found" }, { status: 404 });
+    if (
+      message.includes("Order changed") ||
+      message.includes("A reason is required") ||
+      message.includes("no longer assigned") ||
+      message.includes("Only administrators")
+    ) {
+      return NextResponse.json({ error: message }, { status: 409 });
+    }
+    return NextResponse.json({ error: "Order update failed. Please refresh and try again." }, { status: 500 });
+  }
+}
 
-  let event;
+export async function DELETE(request: Request) {
+  const cookieStore = await cookies();
+  const agent = await getAuthenticatedAgent(cookieStore.get(agentCookieName)?.value);
+  const isAgent = Boolean(agent);
+  const isAdmin =
+    !isAgent && isValidAdminSession(cookieStore.get(adminCookieName)?.value);
 
-  if (typeof body.eventType === "string") {
-    [event] =
-      await supabaseAdminRequest<Array<Record<string, unknown>>>(
-        "order_events",
-        {
-          method: "POST",
-          headers: {
-            Prefer: "return=representation",
-          },
-          body: JSON.stringify({
-            order_id: id,
-            event_type: body.eventType,
-            note:
-              typeof body.note === "string"
-                ? body.note.trim()
-                : "",
-          }),
-        }
-      );
+  if (!isAdmin) {
+    return NextResponse.json({ error: "Admin access required" }, { status: 401 });
   }
 
-  /*
-   * ---------------------------------------------------------
-   * SAVE AUTOMATIC RIDER EVENT
-   * ---------------------------------------------------------
-   */
-
-  let assignmentEvent;
-
-  if (riderAssignmentEvent) {
-    [assignmentEvent] =
-      await supabaseAdminRequest<Array<Record<string, unknown>>>(
-        "order_events",
-        {
-          method: "POST",
-          headers: {
-            Prefer: "return=representation",
-          },
-          body: JSON.stringify(riderAssignmentEvent),
-        }
-      );
+  let body: { id?: unknown; confirmation?: unknown };
+  try {
+    body = (await request.json()) as { id?: unknown; confirmation?: unknown };
+  } catch {
+    return NextResponse.json({ error: "A valid order id and confirmation are required" }, { status: 400 });
   }
 
-  return NextResponse.json({
-    order: orders[0],
-    event,
-    assignmentEvent,
-  });
+  const id = Number(body.id);
+  if (!Number.isSafeInteger(id) || id <= 0 || body.confirmation !== String(id)) {
+    return NextResponse.json({ error: "Type the order id to confirm deletion" }, { status: 400 });
+  }
+
+  try {
+    const [order] = await supabaseAdminRequest<OrderReviewRecord[]>(
+      `orders?id=eq.${id}&select=id,customer_name,customer_email,payment_status,status,created_at`
+    );
+    if (!order) {
+      return NextResponse.json({ error: "Order not found" }, { status: 404 });
+    }
+    if (order.payment_status?.trim().toLowerCase() === "paid") {
+      return NextResponse.json({ error: "Paid orders cannot be deleted" }, { status: 409 });
+    }
+    if (!canDeleteReviewedOrder(order)) {
+      return NextResponse.json({ error: "This order is not currently eligible for review deletion" }, { status: 409 });
+    }
+
+    const deleted = await supabaseAdminRequest<Array<{ id: number }>>(
+      `orders?id=eq.${id}&or=(payment_status.is.null,payment_status.neq.paid)&select=id`,
+      {
+        method: "DELETE",
+        headers: { Prefer: "return=representation" },
+      }
+    );
+    if (!deleted.length) {
+      return NextResponse.json({ error: "Order was not deleted; it may now be paid or no longer exist" }, { status: 409 });
+    }
+
+    console.warn("Admin permanently deleted a flagged unpaid order", {
+      orderId: id,
+      reasons: getOrderReviewReasons(order),
+    });
+    return NextResponse.json({ deleted: true, id });
+  } catch (error) {
+    console.error("Could not delete flagged order", error);
+    return NextResponse.json({ error: "Order deletion failed. Please try again or contact support." }, { status: 500 });
+  }
 }

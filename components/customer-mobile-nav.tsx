@@ -13,6 +13,7 @@ const links = [
   { label: "Cart", href: "/cooked-food#cart", icon: "🛒" },
   { label: "Orders", href: "/orders", icon: "♡" },
   { label: "Account", href: "/account", icon: "♙" },
+  { label: "Sell", href: "/vendor/signup", icon: "＋" },
 ];
 
 export default function CustomerMobileNav() {

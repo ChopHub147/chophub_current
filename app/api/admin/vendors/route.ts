@@ -4,7 +4,7 @@ import { adminCookieName, isValidAdminSession } from "@/lib/admin-auth";
 import { supabaseAdminRequest } from "@/lib/supabase-admin";
 import { sendWelcomeEmail } from "@/lib/email";
 
-type VendorPayload = { id?: unknown; name?: unknown; phone?: unknown; address?: unknown; latitude?: unknown; longitude?: unknown; notes?: unknown; active?: unknown; productIds?: unknown; mealIds?: unknown; mealPrices?: unknown; mealDays?: unknown; onboardingData?: unknown };
+type VendorPayload = { id?: unknown; name?: unknown; phone?: unknown; address?: unknown; latitude?: unknown; longitude?: unknown; notes?: unknown; active?: unknown; productIds?: unknown; mealIds?: unknown; mealPrices?: unknown; mealAddonPrices?: unknown; mealDays?: unknown; onboardingData?: unknown };
 
 async function requireAdmin() {
   return isValidAdminSession((await cookies()).get(adminCookieName)?.value);
@@ -64,6 +64,22 @@ function mealDays(body: VendorPayload) {
   return daysByMeal;
 }
 
+function mealAddonPrices(body: VendorPayload) {
+  if (!body.mealAddonPrices || typeof body.mealAddonPrices !== "object" || Array.isArray(body.mealAddonPrices)) return {};
+  const pricesByMeal: Record<number, Record<string, number>> = {};
+  for (const [mealIdValue, rawPrices] of Object.entries(body.mealAddonPrices)) {
+    const mealId = Number(mealIdValue);
+    if (!Number.isInteger(mealId) || mealId < 1 || !rawPrices || typeof rawPrices !== "object" || Array.isArray(rawPrices)) continue;
+    const prices: Record<string, number> = {};
+    for (const [name, rawPrice] of Object.entries(rawPrices)) {
+      const amount = Number(rawPrice);
+      if (typeof name === "string" && name.trim() && Number.isFinite(amount) && amount >= 0) prices[name] = amount;
+    }
+    pricesByMeal[mealId] = prices;
+  }
+  return pricesByMeal;
+}
+
 async function replaceProducts(vendorId: number, ids: string[]) {
   await supabaseAdminRequest(`vendor_products?vendor_id=eq.${vendorId}`, { method: "DELETE" });
   if (ids.length > 0) {
@@ -71,9 +87,9 @@ async function replaceProducts(vendorId: number, ids: string[]) {
   }
 }
 
-async function replaceMeals(vendorId: number, ids: number[], prices: Record<number, number | null>, days: Record<number, string[]>) {
+async function replaceMeals(vendorId: number, ids: number[], prices: Record<number, number | null>, addonPrices: Record<number, Record<string, number>>, days: Record<number, string[]>) {
   await supabaseAdminRequest(`vendor_meals?vendor_id=eq.${vendorId}`, { method: "DELETE" });
-  if (ids.length > 0) await supabaseAdminRequest("vendor_meals", { method: "POST", body: JSON.stringify(ids.map((meal_id) => ({ vendor_id: vendorId, meal_id, price: prices[meal_id] ?? null, available_days: days[meal_id] ?? ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"] }))) });
+  if (ids.length > 0) await supabaseAdminRequest("vendor_meals", { method: "POST", body: JSON.stringify(ids.map((meal_id) => ({ vendor_id: vendorId, meal_id, price: prices[meal_id] ?? null, addon_prices: addonPrices[meal_id] ?? {}, available_days: days[meal_id] ?? ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"] }))) });
 }
 
 function errorMessage(error: unknown) {
@@ -83,14 +99,16 @@ function errorMessage(error: unknown) {
 export async function GET() {
   if (!(await requireAdmin())) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   try {
-    const [vendors, assignments, mealAssignments] = await Promise.all([
+    const [vendors, assignments, mealAssignments, portalAccounts] = await Promise.all([
       supabaseAdminRequest<Array<Record<string, unknown>>>("vendors?select=*&order=name.asc"),
       supabaseAdminRequest<Array<{ vendor_id: number; product_id: string }>>("vendor_products?select=vendor_id,product_id"),
-      supabaseAdminRequest<Array<{ vendor_id: number; meal_id: number; price: number | null; available_days: string[] }>>("vendor_meals?select=vendor_id,meal_id,price,available_days"),
+      supabaseAdminRequest<Array<{ vendor_id: number; meal_id: number; price: number | null; addon_prices: Record<string, number> | null; available_days: string[] }>>("vendor_meals?select=vendor_id,meal_id,price,addon_prices,available_days"),
+      supabaseAdminRequest<Array<{ vendor_id: number; email: string; account_status: string; password_hash: string | null; email_verified_at: string | null }>>("vendor_accounts?select=vendor_id,email,account_status,password_hash,email_verified_at"),
     ]);
     return NextResponse.json(vendors.map((vendor) => {
       const vendorMeals = mealAssignments.filter((assignment) => assignment.vendor_id === vendor.id);
-      return { ...vendor, onboardingData: vendor.onboarding_data ?? undefined, productIds: assignments.filter((assignment) => assignment.vendor_id === vendor.id).map((assignment) => assignment.product_id), mealIds: vendorMeals.map((assignment) => assignment.meal_id), mealPrices: Object.fromEntries(vendorMeals.map((assignment) => [assignment.meal_id, assignment.price])), mealDays: Object.fromEntries(vendorMeals.map((assignment) => [assignment.meal_id, assignment.available_days ?? ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"]])) };
+      const portalAccount = portalAccounts.find((account) => account.vendor_id === vendor.id);
+      return { ...vendor, onboardingData: vendor.onboarding_data ?? undefined, portalEmail: portalAccount?.email ?? "", portalAccountStatus: portalAccount?.account_status ?? null, portalSetupComplete: Boolean(portalAccount?.password_hash && portalAccount.email_verified_at), productIds: assignments.filter((assignment) => assignment.vendor_id === vendor.id).map((assignment) => assignment.product_id), mealIds: vendorMeals.map((assignment) => assignment.meal_id), mealPrices: Object.fromEntries(vendorMeals.map((assignment) => [assignment.meal_id, assignment.price])), mealAddonPrices: Object.fromEntries(vendorMeals.map((assignment) => [assignment.meal_id, assignment.addon_prices ?? {}])), mealDays: Object.fromEntries(vendorMeals.map((assignment) => [assignment.meal_id, assignment.available_days ?? ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"]])) };
     }));
   } catch (error) {
     console.error("Vendor list request failed", error);
@@ -109,14 +127,14 @@ export async function POST(request: Request) {
     const [vendor] = await supabaseAdminRequest<Array<{ id: number }>>("vendors", { method: "POST", headers: { Prefer: "return=representation" }, body: JSON.stringify(fields) });
     vendorId = vendor.id;
     await replaceProducts(vendor.id, productIds(body));
-    await replaceMeals(vendor.id, mealIds(body), mealPrices(body), mealDays(body));
+    await replaceMeals(vendor.id, mealIds(body), mealPrices(body), mealAddonPrices(body), mealDays(body));
     const onboarding = body.onboardingData as { email?: unknown; ownerName?: unknown } | undefined;
     const vendorEmail = typeof onboarding?.email === "string" ? onboarding.email.trim().toLowerCase() : "";
     const ownerName = typeof onboarding?.ownerName === "string" && onboarding.ownerName.trim() ? onboarding.ownerName.trim() : fields.name;
     const welcomeEmailSent = /^\S+@\S+\.\S+$/.test(vendorEmail)
       ? await sendWelcomeEmail(vendorEmail, ownerName, "vendor")
       : false;
-    return NextResponse.json({ ...vendor, ...fields, onboardingData: body.onboardingData, productIds: productIds(body), mealIds: mealIds(body), mealPrices: mealPrices(body), mealDays: mealDays(body), welcomeEmailSent });
+    return NextResponse.json({ ...vendor, ...fields, onboardingData: body.onboardingData, productIds: productIds(body), mealIds: mealIds(body), mealPrices: mealPrices(body), mealAddonPrices: mealAddonPrices(body), mealDays: mealDays(body), welcomeEmailSent });
   } catch (error) {
     if (vendorId !== undefined) await supabaseAdminRequest(`vendors?id=eq.${vendorId}`, { method: "DELETE" }).catch((rollbackError) => console.error("Could not roll back incomplete vendor save", rollbackError));
     console.error("Vendor create request failed", error);
@@ -134,8 +152,8 @@ export async function PATCH(request: Request) {
     const fields = vendorFields(body);
     const [vendor] = Object.keys(fields).length > 0 ? await supabaseAdminRequest<Array<Record<string, unknown>>>(`vendors?id=eq.${id}`, { method: "PATCH", headers: { Prefer: "return=representation" }, body: JSON.stringify(fields) }) : [{}];
     if (Array.isArray(body.productIds)) await replaceProducts(id, productIds(body));
-    if (Array.isArray(body.mealIds)) await replaceMeals(id, mealIds(body), mealPrices(body), mealDays(body));
-    return NextResponse.json({ ...vendor, onboardingData: body.onboardingData, productIds: Array.isArray(body.productIds) ? productIds(body) : undefined, mealIds: Array.isArray(body.mealIds) ? mealIds(body) : undefined, mealPrices: Array.isArray(body.mealIds) ? mealPrices(body) : undefined, mealDays: Array.isArray(body.mealIds) ? mealDays(body) : undefined });
+    if (Array.isArray(body.mealIds)) await replaceMeals(id, mealIds(body), mealPrices(body), mealAddonPrices(body), mealDays(body));
+    return NextResponse.json({ ...vendor, onboardingData: body.onboardingData, productIds: Array.isArray(body.productIds) ? productIds(body) : undefined, mealIds: Array.isArray(body.mealIds) ? mealIds(body) : undefined, mealPrices: Array.isArray(body.mealIds) ? mealPrices(body) : undefined, mealAddonPrices: Array.isArray(body.mealIds) ? mealAddonPrices(body) : undefined, mealDays: Array.isArray(body.mealIds) ? mealDays(body) : undefined });
   } catch (error) {
     console.error("Vendor update request failed", error);
     return NextResponse.json({ error: `Vendor services could not be saved: ${errorMessage(error)}` }, { status: 500 });

@@ -25,9 +25,6 @@ const dishes: MenuDish[] = [
   ["Chicken Pepper Soup", 0, "Chicken pepper soup.", "/chicken-pepper-soup.jpg", "pepper-soup", false],
   ["Catfish Pepper Soup", 0, "Catfish pepper soup.", "/catfish_peppersoup.jpeg", "pepper-soup", false],
   ["Pasta with Chicken", 0, "Pasta with chicken.", "/Chicken_Pasta.jpg", "pasta", false],
-  ["Rice & Chicken Stew", 0, "Steamed white rice served with chicken stew.", "/rice_and_chicken_stew.jpeg", "rice", false],
-  ["Rice & Goat Meat Stew", 0, "Steamed white rice served with goat meat stew.", "/rice_stew.jpg", "rice", false],
-  ["Rice & Beef Stew", 0, "Steamed white rice served with beef stew.", "/rice_stew.jpg", "rice", false],
   ["Cooked Snails", 0, "Cooked snails prepared with traditional seasoning.", "/cooked_snail.jpg", "seafood", false],
   ["Nkwobi", 0, "Nkwobi.", "/NKWOBI.JPG", "meat", false],
   ["Isi Ewu", 0, "Isi Ewu.", "/isi_ewu.jpg", "meat", false],
@@ -56,9 +53,6 @@ const dishIds: Record<string, number> = {
   "Chicken Pepper Soup": 19,
   "Catfish Pepper Soup": 20,
   "Pasta with Chicken": 21,
-  "Rice & Chicken Stew": 22,
-  "Rice & Goat Meat Stew": 23,
-  "Rice & Beef Stew": 24,
   "Cooked Snails": 25,
   Nkwobi: 26,
   "Isi Ewu": 27,
@@ -74,9 +68,11 @@ const defaultCategoryNames: Record<string, string> = {
   pasta: "Pasta",
   dessert: "Dessert",
   seafood: "Seafood",
+  special: "Special",
+  pecial: "Special",
 };
 
-const categoryLabel = (category: string) => defaultCategoryNames[category] ?? category
+const categoryLabel = (category: string) => defaultCategoryNames[category.trim().toLowerCase()] ?? category
   .split(/[-_\s]+/)
   .filter(Boolean)
   .map((part) => part.charAt(0).toUpperCase() + part.slice(1))
@@ -143,7 +139,7 @@ export default async function MenuPage({
       <section className="max-w-6xl mx-auto px-4 py-12">
         <div className="text-center mb-10">
           <p className="text-sm font-semibold uppercase tracking-widest text-green-600 mb-3">
-            ChopHub Calabar
+            ChopHub
           </p>
           <h1 className="text-4xl font-bold text-green-900">{title}</h1>
           <p className="text-gray-600 mt-3">

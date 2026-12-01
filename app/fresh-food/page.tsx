@@ -2,19 +2,9 @@
 
 import Link from "next/link";
 import { useEffect, useMemo, useState } from "react";
+import { freshFoodCatalogProducts, mergeCatalogProducts, type FreshCatalogProduct } from "@/lib/catalog-defaults";
 
-type FreshProduct = {
-  id: string;
-  name: string;
-  category: string;
-  subcategory?: string;
-  unit: string;
-  price: number;
-  description: string;
-  icon: string;
-  stock: "In stock" | "Limited" | "Unavailable";
-  variant_options?: Array<{ name: string; price: number }>;
-};
+type FreshProduct = FreshCatalogProduct;
 
 type CartItem = { id: string; productId?: string; name: string; price: number; quantity: number; image: string };
 const cartStorageKey = "chophub-cart";
@@ -47,7 +37,7 @@ const productPhotos: Record<string, ProductPhoto> = {
   watermelon: localPhoto("watermelon_.jpeg"),
   grapes: localPhoto("Grapes-.jpg"),
   avocado: localPhoto("avocado-.jpeg"),
-  apple: commonsPhoto("Apples in the supermarket.JPG", "Ehedaya · Wikimedia Commons", "Public domain"),
+  apple: localPhoto("apples.jpg"),
   berries: commonsPhoto("Strawberries.jpg", "Scott Bauer, USDA · Wikimedia Commons", "Public domain"),
   agbalumo: localPhoto("african_star_apple.jpg"),
   africanPear: localPhoto("african_pear.jpeg"),
@@ -61,7 +51,7 @@ const productPhotos: Record<string, ProductPhoto> = {
   kiwi: commonsPhoto("Kiwi.jpg", "Renee Comet / NCI · Wikimedia Commons", "Public domain"),
   pomegranate: commonsPhoto("Fruit, pomegranate.jpg", "Renukarenu1861 · Wikimedia Commons", "CC0"),
   tomatoes: localPhoto("Tomatoes.jpg"),
-  cherryTomatoes: localPhoto("cherry_tomatoes.jpeg"),
+  cherryTomatoes: localPhoto("cherry-tomato.jpg"),
   onions: localPhoto("onion.jpg"),
   redOnion: localPhoto("red_onions.jpg"),
   whiteOnion: localPhoto("white-onion-.jpg"),
@@ -81,7 +71,7 @@ const productPhotos: Record<string, ProductPhoto> = {
   bitterleaf: commonsPhoto("Bitter-leaf.jpg", "MaziIwu · Wikimedia Commons", "CC BY-SA 4.0", "https://creativecommons.org/licenses/by-sa/4.0/"),
   ewedu: commonsPhoto("Jute leave plant A.K.A ewedu leaf.jpg", "Zmu'az4Z · Wikimedia Commons", "CC BY 4.0", "https://creativecommons.org/licenses/by/4.0/"),
   afang: localPhoto("afang.jpeg"),
-  gardenEgg: commonsPhoto("Fresh African Garden Eggs.jpg", "Halima Waziri · Wikimedia Commons", "CC BY-SA 4.0", "https://creativecommons.org/licenses/by-sa/4.0/"),
+  gardenEgg: localPhoto("garden_eggs.jpg"),
   okra: localPhoto("okro_.JPG"),
   cucumber: localPhoto("Cucumber-.jpg"),
   beetroot: commonsPhoto("Beet root vegetable.jpg", "Tshrinivasan · Wikimedia Commons", "CC BY-SA 3.0", "https://creativecommons.org/licenses/by-sa/3.0/"),
@@ -96,7 +86,7 @@ const productPhotos: Record<string, ProductPhoto> = {
   peas: commonsPhoto("Green peas.jpg", "Dunemaire · Wikimedia Commons", "CC BY-SA 3.0", "https://creativecommons.org/licenses/by-sa/3.0/"),
   broccoli: commonsPhoto("Broccoli vegetable.jpg", "Jon Sullivan · Wikimedia Commons", "Public domain"),
   cauliflower: commonsPhoto("Cauliflower broccoflower.jpg", "National Cancer Institute · Wikimedia Commons", "Public domain"),
-  corn: commonsPhoto("Sweet corn.jpg", "Challiyil Eswaramangalath Vipin · Wikimedia Commons", "CC BY-SA 2.0", "https://creativecommons.org/licenses/by-sa/2.0/"),
+  corn: localPhoto("sweet_corn.jpg"),
   herbs: commonsPhoto("Fresh green basil leaves (54986224214).jpg", "Wikimedia Commons", "CC BY 4.0", "https://creativecommons.org/licenses/by/4.0/"),
   scentLeaf: localPhoto("scentleaf.jpg"),
   parsley: commonsPhoto("Parsley leaves.jpg", "Jeffery Martin · Wikimedia Commons", "CC0", "https://creativecommons.org/publicdomain/zero/1.0/"),
@@ -106,6 +96,8 @@ const productPhotos: Record<string, ProductPhoto> = {
   beef: localPhoto("Beef_.webp"),
   mackerel: localPhoto("mackerel.jpeg"),
   catfish: localPhoto("catfish.jpg"),
+  prawns: localPhoto("prawns.webp"),
+  snails: localPhoto("fresh_snails.webp"),
   eggplantOkra: commonsPhoto("Eggplant, banana peppers and giant okra.jpg", "Joi Ito · Wikimedia Commons", "CC BY 2.0", "https://creativecommons.org/licenses/by/2.0/"),
   carrot: localPhoto("carrots-.jpeg"),
   sweetPotato: localPhoto("sweet_potatoes.webp"),
@@ -151,7 +143,8 @@ function photoForProduct(product: FreshProduct): ProductPhoto {
   if (/white onion/.test(name)) return productPhotos.whiteOnion;
   if (/red onion/.test(name)) return productPhotos.redOnion;
   if (/onion|shallot/.test(name)) return productPhotos.onions;
-  if (/ginger/.test(name)) return productPhotos.ginger;
+  if (/fresh ginger/.test(name)) return productPhotos.ginger;
+  if (/ginger/.test(name)) return localPhoto("Ginger.jpeg");
   if (/garlic/.test(name)) return productPhotos.garlic;
   if (/garden egg|eggplant/.test(name)) return productPhotos.gardenEgg;
   if (/chicken egg|eggs/.test(name)) return productPhotos.eggs;
@@ -159,6 +152,8 @@ function photoForProduct(product: FreshProduct): ProductPhoto {
   if (/beef|meat/.test(name)) return productPhotos.beef;
   if (/catfish/.test(name)) return productPhotos.catfish;
   if (/mackerel/.test(name)) return productPhotos.mackerel;
+  if (/prawn|shrimp/.test(name)) return productPhotos.prawns;
+  if (/snail/.test(name)) return productPhotos.snails;
   if (/cucumber/.test(name)) return productPhotos.cucumber;
   if (/beetroot|beet/.test(name)) return productPhotos.beetroot;
   if (/radish/.test(name)) return productPhotos.radish;
@@ -213,91 +208,7 @@ function photoForProduct(product: FreshProduct): ProductPhoto {
   return productPhotos.tomatoes;
 }
 
-const products: FreshProduct[] = [
-  { id: "fresh-bananas", name: "Bananas", category: "Fruits", unit: "1 bunch", price: 2500, description: "Ripe, sweet bananas for home or office.", icon: "🍌", stock: "In stock" },
-  { id: "fresh-oranges", name: "Oranges", category: "Fruits", unit: "1 dozen", price: 3500, description: "Juicy seasonal oranges.", icon: "🍊", stock: "In stock" },
-  { id: "fresh-pawpaw", name: "Pawpaw", category: "Fruits", unit: "1 piece", price: 2500, description: "Fresh ripe pawpaw selected for you.", icon: "🥭", stock: "Limited" },
-  { id: "fresh-mango", name: "Mango", category: "Fruits", unit: "1 kg", price: 2200, description: "Sweet, juicy seasonal tropical fruit, best fresh or blended.", icon: "🥭", stock: "In stock" },
-  { id: "fresh-pineapple", name: "Pineapple", category: "Fruits", unit: "1 piece", price: 2000, description: "Sweet-tart tropical fruit, great fresh or for juice.", icon: "🍍", stock: "In stock" },
-  { id: "fresh-watermelon", name: "Watermelon", category: "Fruits", unit: "1 piece", price: 3500, description: "Large, juicy, hydrating fruit popular in the hot season.", icon: "🍉", stock: "In stock" },
-  { id: "fresh-agbalumo", name: "African Star Apple (Agbalumo / Udara)", category: "Fruits", unit: "1 basket", price: 2500, description: "Seasonal orange-skinned fruit with sweet-tart pulp and chewy skin.", icon: "🟠", stock: "In stock" },
-  { id: "fresh-ube", name: "African Pear (Ube)", category: "Fruits", unit: "1 basket", price: 2800, description: "Soft, oily fruit usually softened in hot water or roasted before eating.", icon: "🟤", stock: "In stock" },
-  { id: "fresh-guava", name: "Guava", category: "Fruits", unit: "1 kg", price: 2000, description: "Fragrant, slightly grainy fruit with pink or white flesh, rich in vitamin C.", icon: "🍈", stock: "In stock" },
-  { id: "fresh-soursop", name: "Soursop", category: "Fruits", unit: "1 piece", price: 3000, description: "Large, spiky green fruit with creamy, tangy-sweet flesh, great for juices and smoothies.", icon: "🥝", stock: "In stock" },
-  { id: "fresh-coconut", name: "Coconut", category: "Fruits", unit: "1 piece", price: 1500, description: "Hard-shelled tropical fruit with refreshing water and rich white flesh.", icon: "🥥", stock: "In stock" },
-  { id: "fresh-icheku", name: "Velvet Tamarind (Icheku / Awin)", category: "Fruits", unit: "1 pack", price: 1000, description: "Small, dark, sticky-sweet fruit sold in packs; a popular snack.", icon: "🟤", stock: "In stock" },
-  { id: "fresh-tigernut", name: "Tiger Nut (Aya / Ofio)", category: "Fruits", unit: "1 pack", price: 1200, description: "Small, chewy, nut-like tuber with a sweet taste, popular for snacks and drinks.", icon: "🌰", stock: "In stock" },
-  { id: "fresh-cashew-apple", name: "Cashew Apple", category: "Fruits", unit: "1 pack", price: 1500, description: "Juicy, tart-sweet fruit attached to the cashew nut; highly seasonal.", icon: "🍎", stock: "In stock" },
-  { id: "fresh-lime", name: "Lime", category: "Fruits", unit: "1 pack", price: 1000, description: "Small, very sour citrus used for drinks, seasoning, and freshness.", icon: "🍋", stock: "In stock" },
-  { id: "fresh-tangerine", name: "Tangerine / Mandarin", category: "Fruits", unit: "1 dozen", price: 3000, description: "Easy-to-peel sweet citrus, often preferred over regular oranges.", icon: "🍊", stock: "In stock" },
-  { id: "fresh-grapefruit", name: "Grapefruit", category: "Fruits", unit: "1 kg", price: 2500, description: "Larger citrus with a bittersweet taste, available in white and red varieties.", icon: "🍊", stock: "In stock" },
-  { id: "fresh-avocado", name: "Avocado", category: "Fruits", unit: "1 kg", price: 3000, description: "Creamy, nutrient-dense fruit (also called \"pear\"), popular for smoothies and spreads.", icon: "🥑", stock: "In stock" },
-  { id: "fresh-breadfruit", name: "Breadfruit", category: "Fruits", unit: "1 piece", price: 2500, description: "Large, starchy fruit usually cooked; more common in certain regions.", icon: "🟤", stock: "In stock" },
-  { id: "fresh-apple", name: "Apple (Red / Green)", category: "Fruits", unit: "1 kg", price: 3500, description: "Crisp, imported fruit available in most urban markets and stores.", icon: "🍎", stock: "In stock" },
-  { id: "fresh-grapes", name: "Grapes", category: "Fruits", unit: "1 pack", price: 4000, description: "Sweet or slightly tart clusters, usually imported and sold in packs.", icon: "🍇", stock: "In stock" },
-  { id: "fresh-strawberry", name: "Strawberry", category: "Fruits", unit: "1 pack", price: 3500, description: "Soft, sweet red berries sold in small packs (mostly imported or greenhouse-grown).", icon: "🍓", stock: "In stock" },
-  { id: "fresh-kiwi", name: "Kiwi", category: "Fruits", unit: "1 pack", price: 3000, description: "Fuzzy-skinned fruit with bright green, tangy flesh.", icon: "🥝", stock: "In stock" },
-  { id: "fresh-pomegranate", name: "Pomegranate", category: "Fruits", unit: "1 piece", price: 4500, description: "Seedy fruit with juicy, sweet-tart arils; often sold as a premium item.", icon: "🟣", stock: "In stock" },
-  { id: "fresh-lemon", name: "Lemon", category: "Fruits", unit: "1 pack", price: 2000, description: "Sour citrus, usually imported; used mainly for drinks and cooking.", icon: "🍋", stock: "In stock" },
-  { id: "fresh-plum", name: "Plum", category: "Fruits", unit: "1 pack", price: 3500, description: "Soft, sweet stone fruit available seasonally in better markets.", icon: "🟣", stock: "In stock" },
-  { id: "fresh-tomatoes", name: "Tomatoes", category: "Tomatoes", unit: "1 kg", price: 3500, description: "Fresh tomatoes for sauces, stews, and salads.", icon: "🍅", stock: "In stock" },
-  { id: "fresh-cherry-tomatoes", name: "Cherry Tomatoes", category: "Tomatoes", unit: "1 pack", price: 2500, description: "Small, sweet tomatoes for salads and snacking.", icon: "🍅", stock: "In stock" },
-  { id: "fresh-onions", name: "Onions", category: "Onions & Aromatics", unit: "1 kg", price: 2800, description: "Crisp onions for everyday cooking.", icon: "🧅", stock: "In stock" },
-  { id: "fresh-red-onion", name: "Red Onion", category: "Onions & Aromatics", unit: "1 kg", price: 3000, description: "Sharp, colourful onion for salads and stews.", icon: "🧅", stock: "In stock" },
-  { id: "fresh-spring-onion", name: "Spring Onion", category: "Onions & Aromatics", unit: "1 bunch", price: 800, description: "Mild, fresh onion greens for garnish and stir-fry.", icon: "🧅", stock: "In stock" },
-  { id: "fresh-shallots", name: "Shallots", category: "Onions & Aromatics", unit: "1 pack", price: 1500, description: "Small, mild onions with a delicate flavour.", icon: "🧅", stock: "In stock" },
-  { id: "fresh-ginger", name: "Fresh Ginger", category: "Onions & Aromatics", unit: "1 kg", price: 2000, description: "Aromatic root for seasoning, drinks, and cooking.", icon: "🫚", stock: "In stock" },
-  { id: "fresh-garlic", name: "Fresh Garlic", category: "Onions & Aromatics", unit: "1 kg", price: 2500, description: "Everyday aromatic used in most Nigerian dishes.", icon: "🧄", stock: "In stock" },
-  { id: "fresh-ugu", name: "Ugu Leaves (Ugwu)", category: "Nigerian Local Greens", unit: "1 bunch", price: 1200, description: "Fresh fluted pumpkin leaves for soups.", icon: "🌿", stock: "In stock" },
-  { id: "fresh-waterleaf", name: "Waterleaf", category: "Nigerian Local Greens", unit: "1 bunch", price: 1000, description: "Soft, leafy green used in soups and stews.", icon: "🌿", stock: "In stock" },
-  { id: "fresh-bitterleaf", name: "Bitter Leaf", category: "Nigerian Local Greens", unit: "1 bunch", price: 1200, description: "Traditional bitter leaf, washed or unwashed, for soup.", icon: "🌿", stock: "In stock" },
-  { id: "fresh-ewedu", name: "Ewedu", category: "Nigerian Local Greens", unit: "1 bunch", price: 1000, description: "Jute leaves for the classic ewedu soup.", icon: "🌿", stock: "In stock" },
-  { id: "fresh-uziza", name: "Uziza Leaves", category: "Nigerian Local Greens", unit: "1 bunch", price: 1000, description: "Peppery leaves used to season soups.", icon: "🌿", stock: "In stock" },
-  { id: "fresh-oha-leaves", name: "Oha Leaves", category: "Nigerian Local Greens", unit: "1 bunch", price: 1500, description: "Traditional leaves for Oha soup.", icon: "🌿", stock: "In stock" },
-  { id: "fresh-afang-leaves", name: "Afang Leaves", category: "Nigerian Local Greens", unit: "1 bunch", price: 2000, description: "Shredded afang leaves for Afang soup.", icon: "🌿", stock: "In stock" },
-  { id: "fresh-plantain", name: "Ripe Plantain", category: "Plantain & Cooking Banana", unit: "1 kg", price: 3000, description: "Sweet ripe plantain for frying and cooking.", icon: "🍌", stock: "In stock" },
-  { id: "fresh-unripe-plantain", name: "Unripe Plantain", category: "Plantain & Cooking Banana", unit: "1 kg", price: 2800, description: "Firm, green plantain for boiling and porridge.", icon: "🍌", stock: "In stock" },
-  { id: "fresh-cooking-banana", name: "Cooking Banana", category: "Plantain & Cooking Banana", unit: "1 kg", price: 2000, description: "Starchy banana variety used for cooking.", icon: "🍌", stock: "In stock" },
-  { id: "fresh-carrot", name: "Carrots", category: "Roots & Tubers", unit: "1 kg", price: 1500, description: "Crisp, sweet carrots for cooking and salads.", icon: "🥕", stock: "In stock" },
-  { id: "fresh-beetroot", name: "Beetroot", category: "Roots & Tubers", unit: "1 kg", price: 2000, description: "Earthy root vegetable for salads and juice.", icon: "🥔", stock: "In stock" },
-  { id: "fresh-radish", name: "Radish", category: "Roots & Tubers", unit: "1 kg", price: 1500, description: "Crunchy, peppery root for salads.", icon: "🥔", stock: "In stock" },
-  { id: "fresh-turnip", name: "Turnip", category: "Roots & Tubers", unit: "1 kg", price: 1500, description: "Mild root vegetable for soups and stews.", icon: "🥔", stock: "In stock" },
-  { id: "fresh-sweet-potato", name: "Sweet Potato", category: "Roots & Tubers", unit: "1 kg", price: 1800, description: "Naturally sweet tuber, boiled, fried, or roasted.", icon: "🍠", stock: "In stock" },
-  { id: "fresh-green-cabbage", name: "Green Cabbage", category: "Leafy Greens", unit: "1 piece", price: 1200, description: "Crisp cabbage for salads, stir-fry, and stews.", icon: "🥬", stock: "In stock" },
-  { id: "fresh-red-cabbage", name: "Red Cabbage", category: "Leafy Greens", unit: "1 piece", price: 1500, description: "Colourful cabbage for salads and slaw.", icon: "🥬", stock: "In stock" },
-  { id: "fresh-spinach", name: "Spinach", category: "Leafy Greens", unit: "1 bunch", price: 1200, description: "Tender spinach leaves for soups and side dishes.", icon: "🥬", stock: "In stock" },
-  { id: "fresh-green-bell-pepper", name: "Green Bell Pepper", category: "Peppers", unit: "1 kg", price: 2000, description: "Mild, crisp pepper for stews and stir-fry.", icon: "🫑", stock: "In stock" },
-  { id: "fresh-red-bell-pepper", name: "Red Bell Pepper", category: "Peppers", unit: "1 kg", price: 2500, description: "Sweet, colourful pepper for sauces and stews.", icon: "🫑", stock: "In stock" },
-  { id: "fresh-yellow-bell-pepper", name: "Yellow Bell Pepper", category: "Peppers", unit: "1 kg", price: 2500, description: "Bright, sweet pepper for cooking and salads.", icon: "🫑", stock: "In stock" },
-  { id: "fresh-scotch-bonnet", name: "Scotch Bonnet (Ata Rodo)", category: "Peppers", unit: "1 kg", price: 3000, description: "Hot pepper essential for Nigerian stews and sauces.", icon: "🌶️", stock: "In stock" },
-  { id: "fresh-chili-pepper", name: "Fresh Chili Pepper", category: "Peppers", unit: "1 kg", price: 2500, description: "Small, spicy peppers for seasoning.", icon: "🌶️", stock: "In stock" },
-  { id: "fresh-tatashe", name: "Tatashe", category: "Peppers", unit: "1 kg", price: 2500, description: "Sweet red pepper used as the base for stews.", icon: "🌶️", stock: "In stock" },
-  { id: "fresh-cucumber", name: "Cucumber", category: "Salad Vegetables", unit: "1 kg", price: 1500, description: "Cool, crisp cucumber for salads and snacking.", icon: "🥒", stock: "In stock" },
-  { id: "fresh-lettuce", name: "Lettuce", category: "Salad Vegetables", unit: "1 piece", price: 1500, description: "Fresh, crisp lettuce for salads and sandwiches.", icon: "🥬", stock: "In stock" },
-  { id: "fresh-garden-egg", name: "Garden Egg (Eggplant)", category: "Fresh Vegetables", unit: "1 kg", price: 1800, description: "Traditional garden egg for snacking or sauce.", icon: "🍆", stock: "In stock" },
-  { id: "fresh-okra", name: "Okra", category: "Fresh Vegetables", unit: "1 kg", price: 2000, description: "Fresh okra for soups and stews.", icon: "🫛", stock: "In stock" },
-  { id: "fresh-green-beans", name: "Green Beans", category: "Fresh Vegetables", unit: "1 kg", price: 2000, description: "Crisp green beans for stir-fry and sides.", icon: "🫛", stock: "In stock" },
-  { id: "fresh-peas", name: "Peas", category: "Fresh Vegetables", unit: "1 kg", price: 2500, description: "Sweet, tender peas for rice and stews.", icon: "🫛", stock: "In stock" },
-  { id: "fresh-zucchini", name: "Zucchini", category: "Fresh Vegetables", unit: "1 kg", price: 2500, description: "Mild summer squash for grilling and stews.", icon: "🥒", stock: "In stock" },
-  { id: "fresh-broccoli", name: "Broccoli", category: "Fresh Vegetables", unit: "1 kg", price: 3000, description: "Nutrient-rich vegetable for steaming and stir-fry.", icon: "🥦", stock: "In stock" },
-  { id: "fresh-cauliflower", name: "Cauliflower", category: "Fresh Vegetables", unit: "1 piece", price: 2500, description: "Versatile vegetable for rice, soups, and roasting.", icon: "🥦", stock: "In stock" },
-  { id: "fresh-sweet-corn", name: "Sweet Corn", category: "Fresh Vegetables", unit: "1 pack", price: 1500, description: "Sweet corn for boiling, roasting, or salads.", icon: "🌽", stock: "In stock" },
-  { id: "fresh-parsley", name: "Parsley", category: "Fresh Herbs", unit: "1 bunch", price: 1000, description: "Fresh herb for garnish and seasoning.", icon: "🌿", stock: "In stock" },
-  { id: "fresh-coriander", name: "Coriander / Cilantro", category: "Fresh Herbs", unit: "1 bunch", price: 1000, description: "Fragrant herb for garnish and sauces.", icon: "🌿", stock: "In stock" },
-  { id: "fresh-mint", name: "Mint", category: "Fresh Herbs", unit: "1 bunch", price: 1000, description: "Refreshing herb for drinks and garnish.", icon: "🌿", stock: "In stock" },
-  { id: "fresh-basil", name: "Basil", category: "Fresh Herbs", unit: "1 bunch", price: 1000, description: "Aromatic herb for cooking and garnish.", icon: "🌿", stock: "In stock" },
-  { id: "fresh-rosemary", name: "Rosemary", category: "Fresh Herbs", unit: "1 bunch", price: 1000, description: "Fragrant herb for roasts and seasoning.", icon: "🌿", stock: "In stock" },
-  { id: "fresh-celery", name: "Celery", category: "Fresh Herbs", unit: "1 bunch", price: 1200, description: "Crisp stalks for soups, juice, and seasoning.", icon: "🌿", stock: "In stock" },
-  { id: "fresh-scent-leaf", name: "Scent Leaf", category: "Fresh Herbs", unit: "1 bunch", price: 1000, description: "Aromatic Nigerian herb used in soups and pepper soup.", icon: "🌿", stock: "In stock" },
-  { id: "fresh-chicken", name: "Chicken", category: "Meat & Poultry", unit: "1 kg", price: 6500, description: "Cleaned chicken prepared for cooking.", icon: "🍗", stock: "Limited" },
-  { id: "fresh-beef", name: "Beef", category: "Meat & Poultry", unit: "1 kg", price: 8500, description: "Fresh beef cuts for soups and stews.", icon: "🥩", stock: "In stock" },
-  { id: "fresh-catfish", name: "Catfish", category: "Fish & Seafood", unit: "1 kg", price: 7500, description: "Fresh catfish cleaned to order.", icon: "🐟", stock: "In stock" },
-  { id: "fresh-mackerel", name: "Mackerel", category: "Fish & Seafood", unit: "1 kg", price: 6500, description: "Fresh or frozen mackerel for family meals.", icon: "🐠", stock: "Limited" },
-  { id: "fresh-prawns", name: "Prawns", category: "Fish & Seafood", unit: "1 kg", price: 10000, description: "Fresh prawns for soups, stews, and seafood dishes.", icon: "🦐", stock: "In stock" },
-  { id: "fresh-crabs", name: "Crabs", category: "Fish & Seafood", unit: "1 kg", price: 10000, description: "Fresh crabs for soups, stews, and seafood dishes.", icon: "🦀", stock: "In stock" },
-  { id: "fresh-snails", name: "Fresh snails", category: "Fish & Seafood", unit: "by weight", price: 0, description: "Fresh snails for soups and other seafood dishes.", icon: "🐌", stock: "Unavailable" },
-  { id: "fresh-eggs", name: "Chicken eggs", category: "Eggs & Dairy", unit: "1 crate", price: 5500, description: "Fresh eggs for breakfast and baking.", icon: "🥚", stock: "In stock" },
-];
+const products = freshFoodCatalogProducts;
 
 export default function FreshFoodPage() {
   const [catalogProducts, setCatalogProducts] = useState(products);
@@ -328,7 +239,8 @@ export default function FreshFoodPage() {
       })
       .then((databaseProducts: Array<Record<string, unknown>>) => {
         if (databaseProducts.length > 0) {
-          setCatalogProducts(databaseProducts.map((product) => ({
+          const removedCatalog = databaseProducts.filter((product) => product.is_deleted === true).map((product) => ({ id: String(product.id), name: String(product.name) }));
+          const databaseCatalog: FreshProduct[] = databaseProducts.filter((product) => product.is_deleted !== true).map((product) => ({
             id: String(product.id),
             name: String(product.name),
             category: String(product.category),
@@ -337,9 +249,10 @@ export default function FreshFoodPage() {
             price: Number(product.price),
             description: String(product.description),
             icon: String(product.image || "🥬"),
-            stock: product.stock_status === "limited" ? "Limited" : product.stock_status === "unavailable" ? "Unavailable" : "In stock",
+            stock: (product.stock_status === "limited" ? "Limited" : product.stock_status === "unavailable" ? "Unavailable" : "In stock") as FreshProduct["stock"],
             variant_options: Array.isArray(product.variant_options) ? product.variant_options as FreshProduct["variant_options"] : [],
-          })));
+          }));
+          setCatalogProducts(mergeCatalogProducts(products, databaseCatalog, removedCatalog));
         }
       })
       .catch(() => undefined);

@@ -10,12 +10,14 @@ create table if not exists public.products (
   price numeric(12, 2) not null default 0,
   image text not null default '',
   stock_status text not null default 'in_stock' check (stock_status in ('in_stock', 'limited', 'unavailable')),
+  is_deleted boolean not null default false,
   variant_options jsonb not null default '[]'::jsonb check (jsonb_typeof(variant_options) = 'array'),
   created_at timestamptz not null default now()
 );
 
 alter table public.products
   add column if not exists subcategory text not null default '',
+  add column if not exists is_deleted boolean not null default false,
   add column if not exists variant_options jsonb not null default '[]'::jsonb;
 
 alter table public.products enable row level security;
@@ -135,6 +137,12 @@ create table if not exists public.order_events (
   order_id bigint not null references public.orders(id) on delete cascade,
   event_type text not null,
   note text not null default '',
+  actor_type text check (actor_type in ('admin', 'agent', 'rider', 'system')),
+  actor_id bigint,
+  actor_name text not null default '',
+  from_status text,
+  to_status text,
+  reason text not null default '',
   created_at timestamptz not null default now()
 );
 
@@ -157,6 +165,9 @@ alter table public.vendors
   add column if not exists latitude numeric(10, 7),
   add column if not exists longitude numeric(10, 7);
 
+alter table public.order_items
+  add column if not exists vendor_id bigint references public.vendors(id) on delete set null;
+
 create table if not exists public.vendor_products (
   vendor_id bigint not null references public.vendors(id) on delete cascade,
   product_id text not null references public.products(id) on delete cascade,
@@ -169,6 +180,9 @@ create index if not exists vendor_products_product_id_idx
 create table if not exists public.vendor_meals (
   vendor_id bigint not null references public.vendors(id) on delete cascade,
   meal_id bigint not null references public.meals(id) on delete cascade,
+  price numeric(12, 2) check (price is null or price >= 0),
+  addon_prices jsonb not null default '{}'::jsonb,
+  available_days text[] not null default array['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'],
   primary key (vendor_id, meal_id)
 );
 

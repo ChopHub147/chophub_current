@@ -58,6 +58,7 @@ export default function Home() {
             <a href="mailto:support@chophub.ng" className="hover:text-white">support@chophub.ng</a>
             <a href="https://www.facebook.com/share/1BW844CEN9/?mibextid=wwXIfr" target="_blank" rel="noreferrer" className="hover:text-white">Facebook</a>
             <a href="https://www.instagram.com/chophub.ng/" target="_blank" rel="noreferrer" className="hover:text-white">Instagram: @chophub.ng</a>
+            <a href="https://www.tiktok.com/@chophub.ng" target="_blank" rel="noreferrer" className="hover:text-white">TikTok: @chophub.ng</a>
           </div>
         </div>
       </section>

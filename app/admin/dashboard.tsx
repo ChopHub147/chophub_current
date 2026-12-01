@@ -1,7 +1,9 @@
 "use client";
 
 import { useRouter } from "next/navigation";
-import { useEffect, useState } from "react";
+import { freshFoodCatalogProducts, groceryCatalogProducts, mergeCatalogProducts } from "@/lib/catalog-defaults";
+import { canDeleteReviewedOrder, getOrderReviewReasons } from "@/lib/order-review";
+import { useCallback, useEffect, useState } from "react";
 
 type Meal = {
   id: number;
@@ -16,6 +18,7 @@ type Meal = {
 type Order = {
   id: number;
   customer_name: string;
+  customer_email?: string | null;
   customer_phone: string;
   delivery_address?: string;
   delivery_area: string;
@@ -29,17 +32,32 @@ type Order = {
   payment_method?: string | null;
   payment_status?: string | null;
   payment_reference?: string | null;
+  amount_received?: number | string | null;
+  amount_received_at?: string | null;
   pickup_vendors?: Array<{ id: number; name: string; address?: string; itemIds?: string[] }>;
   status: OrderStatus;
   rider_id?: number;
   rider_name?: string;
   rider_phone?: string;
+  assigned_agent_id?: number | null;
+  assigned_agent_name?: string | null;
   attention_reason?: string;
   events?: OrderEvent[];
   created_at: string;
 };
 
-type OrderEvent = { id: number; event_type: string; note: string; created_at: string };
+type OrderEvent = {
+  id: number;
+  event_type: string;
+  note: string;
+  created_at: string;
+  actor_type?: "admin" | "agent" | "rider" | "system" | null;
+  actor_id?: number | null;
+  actor_name?: string | null;
+  from_status?: string | null;
+  to_status?: string | null;
+  reason?: string | null;
+};
 
 const orderStatuses = [
   ["new", "New"],
@@ -56,6 +74,10 @@ const orderStatuses = [
 
 type OrderStatus = (typeof orderStatuses)[number][0];
 
+function getOrderStatusLabel(status: string) {
+  return orderStatuses.find(([value]) => value === status)?.[1] ?? status;
+}
+
 type ProductVariant = { name: string; price: number };
 
 type Product = {
@@ -70,6 +92,7 @@ type Product = {
   image: string;
   stock_status: "in_stock" | "limited" | "unavailable";
   variant_options: ProductVariant[];
+  is_deleted?: boolean;
 };
 
 type VendorOnboarding = {
@@ -141,8 +164,88 @@ function normalizeVendorOnboarding(value: unknown): VendorOnboarding {
   };
 }
 
-type Vendor = { id: number; name: string; phone: string; address: string; latitude: number | null; longitude: number | null; notes: string; active: boolean; productIds: string[]; mealIds: number[]; mealPrices: Record<number, number | null>; mealDays: Record<number, string[]>; onboardingData?: VendorOnboarding };
+type Vendor = { id: number; name: string; phone: string; address: string; latitude: number | null; longitude: number | null; notes: string; active: boolean; productIds: string[]; mealIds: number[]; mealPrices: Record<number, number | null>; mealAddonPrices: Record<number, Record<string, number>>; mealDays: Record<number, string[]>; onboardingData?: VendorOnboarding };
+type VendorApplication = {
+  id: number;
+  business_name: string;
+  owner_name: string;
+  email: string;
+  phone: string;
+  whatsapp: string;
+  business_type: string;
+  address: string;
+  area: string;
+  landmark: string;
+  years_in_business: string;
+  description: string;
+  supply_items: Array<{ name: string; unit: string; price: string; notes: string }>;
+  status: "pending" | "approved" | "rejected";
+  submitted_at: string;
+  approved_vendor_id: number | null;
+  onboarding_data: Record<string, unknown>;
+};
+
+function vendorApplicationOpeningHours(application: VendorApplication) {
+  const schedule = application.onboarding_data?.schedule;
+  if (!schedule || typeof schedule !== "object" || Array.isArray(schedule)) return "Not provided";
+  const days = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"];
+  return days.flatMap((day) => {
+    const hours = (schedule as Record<string, unknown>)[day];
+    if (!hours || typeof hours !== "object" || Array.isArray(hours)) return [];
+    const entry = hours as { available?: unknown; opening?: unknown; closing?: unknown };
+    return entry.available === true && typeof entry.opening === "string" && typeof entry.closing === "string"
+      ? [`${day.slice(0, 3)} ${entry.opening}-${entry.closing}`]
+      : [];
+  }).join(", ") || "Not provided";
+}
+
+function vendorApplicationPayoutDetails(application: VendorApplication) {
+  const data = application.onboarding_data;
+  const values = [data.bankName, data.accountName, data.accountNumber ? `Account ${data.accountNumber}` : "", data.paymentContact ? `Contact ${data.paymentContact}` : ""];
+  return values.filter((value): value is string => typeof value === "string" && value !== "").join(" · ") || "Not provided";
+}
+
 type Rider = { id: number; name: string; phone: string; base_area: string; availability: "available" | "busy" | "offline"; account_status: "pending" | "approved" | "suspended"; last_location_at?: string | null };
+type AgentAccount = {
+  id: number;
+  name: string;
+  email: string;
+  phone: string | null;
+  whatsapp: string | null;
+  service_area: string | null;
+  date_of_birth: string | null;
+  emergency_contact_name: string | null;
+  emergency_contact_phone: string | null;
+  bank_name: string | null;
+  bank_account_name: string | null;
+  bank_account_number: string | null;
+  profile_photo_url: string | null;
+  email_verified_at: string | null;
+  account_status: "pending" | "approved" | "suspended";
+  created_at: string;
+  approved_at: string | null;
+  approved_by: string | null;
+  commission_per_delivery: number;
+};
+
+type AdminLedger = {
+  agents: Array<{ id: number; name: string; email: string; account_status: string; commission_per_delivery: number }>;
+  riders: Array<{ id: number; name: string; phone: string; account_status: string }>;
+  vendors: Array<{ id: number; name: string; active: boolean; email: string; portalAccountStatus: string | null; portalSetupComplete: boolean; bankName: string; accountName: string; accountNumber: string }>;
+  balances: Array<{ recipientType: "vendor" | "rider" | "agent"; recipientId: number; totalEarned: number; totalPaid: number; available: number }>;
+  entries: Array<{ id: number; recipient_type: string; recipient_id: number; recipient_name: string; entry_type: string; amount: number | string; description: string; metadata?: { legacy_customer_price_model?: boolean }; created_at: string }>;
+  payouts: Array<{ id: number; recipient_type: string; recipient_id: number; recipient_name: string; amount: number | string; payment_reference: string; paid_at: string; recorded_by: string }>;
+};
+
+type VendorCharge = {
+  id: number;
+  recipient_id: number;
+  recipient_name: string;
+  amount: number | string;
+  description: string;
+  metadata: Record<string, unknown>;
+  created_at: string;
+};
 
 export default function AdminDashboard({
   adminEmail,
@@ -152,7 +255,7 @@ export default function AdminDashboard({
   const router = useRouter();
 
   const [activeSection, setActiveSection] = useState<
-    "menu" | "availability" | "products" | "vendors" | "riders" | "orders"
+    "menu" | "availability" | "products" | "vendors" | "riders" | "agents" | "ledger" | "orders"
   >("menu");
 
   const [meals, setMeals] = useState<Meal[]>([]);
@@ -167,18 +270,61 @@ export default function AdminDashboard({
   >({});
 
   const [orders, setOrders] = useState<Order[]>([]);
-  const [orderView, setOrderView] = useState<"active" | "history">("active");
-  const visibleOrders = orders.filter((order) =>
-    orderView === "history"
-      ? order.status === "delivered"
-      : order.status !== "delivered"
-  );
+  const [orderView, setOrderView] = useState<"active" | "history" | "review">("active");
+  const [expandedOrderId, setExpandedOrderId] = useState<number | null>(null);
+  const [orderSearchQuery, setOrderSearchQuery] = useState("");
+  const [orderStatusFilter, setOrderStatusFilter] = useState("all");
+  const [orderPaymentFilter, setOrderPaymentFilter] = useState("all");
+  const flaggedOrders = orders.filter((order) => getOrderReviewReasons(order).length > 0);
+  const visibleOrders = orderView === "review"
+    ? flaggedOrders
+    : orders.filter((order) =>
+        orderView === "history"
+          ? order.status === "delivered" || order.status === "cancelled"
+          : order.status !== "delivered" && order.status !== "cancelled"
+      );
+  const normalizedOrderSearch = orderSearchQuery.trim().toLowerCase();
+  const filteredVisibleOrders = visibleOrders.filter((order) => {
+    const paymentStatus = order.payment_status?.trim().toLowerCase() || "legacy";
+    const searchableText = [
+      order.id,
+      order.customer_name,
+      order.customer_email,
+      order.customer_phone,
+      order.delivery_address,
+      order.delivery_area,
+      order.rider_name,
+      order.assigned_agent_name,
+      order.pickup_vendors?.map((vendor) => vendor.name).join(" "),
+    ].filter(Boolean).join(" ").toLowerCase();
+    return (
+      (!normalizedOrderSearch || searchableText.includes(normalizedOrderSearch)) &&
+      (orderStatusFilter === "all" || order.status === orderStatusFilter) &&
+      (orderPaymentFilter === "all" ||
+        (orderPaymentFilter === "unpaid" ? paymentStatus !== "paid" : paymentStatus === orderPaymentFilter))
+    );
+  });
   const [savingOrderId, setSavingOrderId] = useState<number | null>(null);
+  const [orderOperationError, setOrderOperationError] = useState("");
+  const [receivedAmountDrafts, setReceivedAmountDrafts] = useState<Record<number, string>>({});
+  const [vendorListsByOrder, setVendorListsByOrder] = useState<Record<number, Array<{ id: number; name: string }>>>({});
+  const [vendorChargesByOrder, setVendorChargesByOrder] = useState<Record<number, VendorCharge[]>>({});
+  const [vendorChargeDrafts, setVendorChargeDrafts] = useState<Record<string, string>>({});
+  const [vendorChargesLoadingOrder, setVendorChargesLoadingOrder] = useState<number | null>(null);
+  const [savingVendorChargeKey, setSavingVendorChargeKey] = useState<string | null>(null);
+  const [vendorChargeError, setVendorChargeError] = useState("");
+  const [orderDeleteError, setOrderDeleteError] = useState("");
+  const [orderDeleteConfirmation, setOrderDeleteConfirmation] = useState<{
+    orderId: number;
+    text: string;
+  } | null>(null);
   const [riderDrafts, setRiderDrafts] = useState<Record<number, { name: string; phone: string }>>({});
   const [attentionDrafts, setAttentionDrafts] = useState<Record<number, string>>({});
 
   const [products, setProducts] = useState<Product[]>([]);
   const [productSectionView, setProductSectionView] = useState<Product["section"]>("foodstuff");
+  const [productSearchQuery, setProductSearchQuery] = useState("");
+  const [productCategoryFilter, setProductCategoryFilter] = useState("All");
   const [isLoadingProducts, setIsLoadingProducts] = useState(true);
   const [productError, setProductError] = useState("");
   const [productSavedMessage, setProductSavedMessage] = useState("");
@@ -189,11 +335,27 @@ export default function AdminDashboard({
   const [vendorError, setVendorError] = useState("");
   const [vendorSavedMessage, setVendorSavedMessage] = useState("");
   const [savingVendorId, setSavingVendorId] = useState<number | "new" | null>(null);
-  const [newVendor, setNewVendor] = useState<Omit<Vendor, "id">>({ name: "", phone: "", address: "", latitude: null, longitude: null, notes: "", active: false, productIds: [], mealIds: [], mealPrices: {}, mealDays: {}, onboardingData: createEmptyVendorOnboarding() });
+  const [vendorApplications, setVendorApplications] = useState<VendorApplication[]>([]);
+  const [vendorApplicationError, setVendorApplicationError] = useState("");
+  const [reviewingVendorApplicationId, setReviewingVendorApplicationId] = useState<number | null>(null);
+  const [newVendor, setNewVendor] = useState<Omit<Vendor, "id">>({ name: "", phone: "", address: "", latitude: null, longitude: null, notes: "", active: false, productIds: [], mealIds: [], mealPrices: {}, mealAddonPrices: {}, mealDays: {}, onboardingData: createEmptyVendorOnboarding() });
   const [riders, setRiders] = useState<Rider[]>([]);
   const [riderError, setRiderError] = useState("");
   const [savingRiderId, setSavingRiderId] = useState<number | "new" | null>(null);
   const [newRider, setNewRider] = useState<Omit<Rider, "id" | "last_location_at">>({ name: "", phone: "", base_area: "", availability: "offline", account_status: "pending" });
+  const [agentAccounts, setAgentAccounts] = useState<AgentAccount[]>([]);
+  const [agentAccountError, setAgentAccountError] = useState("");
+  const [savingAgentId, setSavingAgentId] = useState<number | null>(null);
+  const [ledger, setLedger] = useState<AdminLedger | null>(null);
+  const [ledgerLoading, setLedgerLoading] = useState(false);
+  const [ledgerError, setLedgerError] = useState("");
+  const [ledgerNotice, setLedgerNotice] = useState("");
+  const [savingPayout, setSavingPayout] = useState(false);
+  const [payoutDraft, setPayoutDraft] = useState({ recipient: "", amount: "", reference: "", note: "" });
+  const [vendorPortalEmails, setVendorPortalEmails] = useState<Record<number, string>>({});
+  const [invitingVendorId, setInvitingVendorId] = useState<number | null>(null);
+  const [vendorInviteNotice, setVendorInviteNotice] = useState("");
+  const [vendorInviteError, setVendorInviteError] = useState("");
 
   const [newProduct, setNewProduct] = useState<Product>({
     id: "",
@@ -209,7 +371,31 @@ export default function AdminDashboard({
     variant_options: [],
   });
   const visibleProducts = products.filter((product) => product.section === productSectionView);
+  const normalizedProductSearchQuery = productSearchQuery.trim().toLowerCase();
+  const filteredVisibleProducts = visibleProducts.filter((product) =>
+    (productCategoryFilter === "All" || product.category.trim() === productCategoryFilter) &&
+    (!normalizedProductSearchQuery ||
+      [product.name, product.id, product.category, product.subcategory, product.unit, product.description]
+        .join(" ")
+        .toLowerCase()
+        .includes(normalizedProductSearchQuery))
+  );
   const visibleProductCategories = [...new Set(visibleProducts.map((product) => product.category.trim()).filter(Boolean))].sort((a, b) => a.localeCompare(b));
+
+  const loadAdminLedger = useCallback(async () => {
+    setLedgerLoading(true);
+    setLedgerError("");
+    try {
+      const response = await fetch("/api/admin/ledger", { cache: "no-store" });
+      const result = await response.json() as AdminLedger & { error?: string };
+      if (!response.ok) throw new Error(result.error || "Earnings ledger could not be loaded.");
+      setLedger(result);
+    } catch (error) {
+      setLedgerError(error instanceof Error ? error.message : "Earnings ledger could not be loaded.");
+    } finally {
+      setLedgerLoading(false);
+    }
+  }, []);
 
   /* =========================
      LOAD MEALS
@@ -244,11 +430,50 @@ export default function AdminDashboard({
     }).then(setRiders).catch(() => setRiderError("Riders could not be loaded. Run the delivery SQL in Supabase first."));
   }, []);
 
+  useEffect(() => {
+    fetch("/api/admin/agents", { cache: "no-store" }).then(async (response) => {
+      if (!response.ok) throw new Error("Agent accounts could not be loaded.");
+      return response.json() as Promise<AgentAccount[]>;
+    }).then(setAgentAccounts).catch((error: unknown) => {
+      setAgentAccountError(error instanceof Error ? error.message : "Agent accounts could not be loaded.");
+    });
+  }, []);
+
   /* =========================
      LOAD PRODUCTS
   ========================= */
 
   useEffect(() => {
+    const builtInProducts: Product[] = [
+      ...groceryCatalogProducts.map((product) => ({
+        id: product.id,
+        name: product.name,
+        description: product.description,
+        category: product.category,
+        subcategory: product.subcategory,
+        section: "foodstuff" as const,
+        unit: product.pack,
+        price: product.price,
+        image: product.icon,
+        stock_status: product.available ? "in_stock" as const : "unavailable" as const,
+        variant_options: product.variant_options,
+      })),
+      ...freshFoodCatalogProducts.map((product) => ({
+        id: product.id,
+        name: product.name,
+        description: product.description,
+        category: product.category,
+        subcategory: product.subcategory || "",
+        section: "fresh-food" as const,
+        unit: product.unit,
+        price: product.price,
+        image: product.icon,
+        stock_status: product.stock === "Limited" ? "limited" as const : product.stock === "Unavailable" ? "unavailable" as const : "in_stock" as const,
+        variant_options: product.variant_options || [],
+      })),
+    ];
+
+    setProducts(builtInProducts);
     fetch("/api/admin/products")
       .then(async (response) => {
         if (!response.ok) {
@@ -257,11 +482,18 @@ export default function AdminDashboard({
 
         return response.json() as Promise<Product[]>;
       })
-      .then((loadedProducts) => setProducts(loadedProducts.map((product) => ({
-        ...product,
-        subcategory: product.subcategory || "",
-        variant_options: Array.isArray(product.variant_options) ? product.variant_options : [],
-      }))))
+      .then((loadedProducts) => {
+        const removedProducts = loadedProducts.filter((product) => product.is_deleted);
+        const normalizedProducts = loadedProducts.filter((product) => !product.is_deleted).map((product) => ({
+            ...product,
+            subcategory: product.subcategory || "",
+            variant_options: Array.isArray(product.variant_options) ? product.variant_options : [],
+          }));
+        setProducts([
+          ...mergeCatalogProducts(builtInProducts.filter((product) => product.section === "foodstuff"), normalizedProducts.filter((product) => product.section === "foodstuff"), removedProducts.filter((product) => product.section === "foodstuff")),
+          ...mergeCatalogProducts(builtInProducts.filter((product) => product.section === "fresh-food"), normalizedProducts.filter((product) => product.section === "fresh-food"), removedProducts.filter((product) => product.section === "fresh-food")),
+        ]);
+      })
       .catch(() =>
         setProductError(
           "Products could not be loaded. Run the catalog SQL in Supabase first."
@@ -278,6 +510,16 @@ export default function AdminDashboard({
       })
       .then(setVendors)
       .catch(() => setVendorError("Vendors could not be loaded. Check Supabase setup and apply supabase/vendor-onboarding.sql."));
+  }, []);
+
+  useEffect(() => {
+    fetch("/api/admin/vendor-applications")
+      .then(async (response) => {
+        if (!response.ok) throw new Error("Could not load vendor applications");
+        return response.json() as Promise<VendorApplication[]>;
+      })
+      .then(setVendorApplications)
+      .catch(() => setVendorApplicationError("Vendor applications could not be loaded. Apply supabase/vendor-self-signup.sql."));
   }, []);
 
   /* =========================
@@ -438,7 +680,7 @@ export default function AdminDashboard({
       const response = await fetch("/api/admin/products", {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ id: product.id, image: url }),
+        body: JSON.stringify({ ...product, image: url }),
       });
       if (!response.ok) throw new Error("The image uploaded, but could not be saved to this product. Please try Save changes.");
       setProducts((current) => current.map((item) => item.id === product.id ? { ...item, image: url } : item));
@@ -574,7 +816,7 @@ export default function AdminDashboard({
      DELETE PRODUCT
   ========================= */
 
-  const deleteProduct = async (id: string) => {
+  const deleteProduct = async (product: Product) => {
     if (
       !window.confirm(
         "Remove this product from the catalog?"
@@ -584,9 +826,11 @@ export default function AdminDashboard({
     }
 
     const response = await fetch(
-      `/api/admin/products?id=${encodeURIComponent(id)}`,
+      `/api/admin/products?id=${encodeURIComponent(product.id)}`,
       {
         method: "DELETE",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(product),
       }
     );
 
@@ -597,9 +841,10 @@ export default function AdminDashboard({
     } else {
       setProducts((current) =>
         current.filter(
-          (product) => product.id !== id
+          (item) => item.id !== product.id
         )
       );
+      setProductSavedMessage(`${product.name} removed from the catalog.`);
     }
   };
 
@@ -642,9 +887,9 @@ export default function AdminDashboard({
         const saved = result as Vendor;
         if (isNew) {
           setVendors((current) => [...current, saved]);
-          setNewVendor({ name: "", phone: "", address: "", latitude: null, longitude: null, notes: "", active: false, productIds: [], mealIds: [], mealPrices: {}, mealDays: {}, onboardingData: createEmptyVendorOnboarding() });
+          setNewVendor({ name: "", phone: "", address: "", latitude: null, longitude: null, notes: "", active: false, productIds: [], mealIds: [], mealPrices: {}, mealAddonPrices: {}, mealDays: {}, onboardingData: createEmptyVendorOnboarding() });
         } else {
-          setVendors((current) => current.map((item) => item.id === saved.id ? { ...item, ...saved, productIds: saved.productIds || item.productIds, mealIds: saved.mealIds || item.mealIds, onboardingData: saved.onboardingData || item.onboardingData } : item));
+          setVendors((current) => current.map((item) => item.id === saved.id ? { ...item, ...saved, productIds: saved.productIds || item.productIds, mealIds: saved.mealIds || item.mealIds, mealAddonPrices: saved.mealAddonPrices || item.mealAddonPrices, onboardingData: saved.onboardingData || item.onboardingData } : item));
         }
         const emailStatus = isNew ? (result.welcomeEmailSent ? " A vendor welcome email was sent." : " No welcome email was sent; check the vendor email and Resend configuration.") : "";
         setVendorSavedMessage(`${saved.name || vendor.name} saved with ${saved.productIds?.length ?? vendor.productIds.length} grocery/fresh food items and ${saved.mealIds?.length ?? vendor.mealIds.length} cooked meals assigned.${emailStatus}`);
@@ -653,6 +898,33 @@ export default function AdminDashboard({
       setVendorError("ChopHub could not reach the server. Check that the local app is running, then try again.");
     } finally {
       setSavingVendorId(null);
+    }
+  };
+
+  const reviewVendorApplication = async (application: VendorApplication, status: "approved" | "rejected") => {
+    setReviewingVendorApplicationId(application.id);
+    setVendorApplicationError("");
+    try {
+      const response = await fetch("/api/admin/vendor-applications", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ id: application.id, status }),
+      });
+      const result = await response.json().catch(() => ({})) as { error?: string; application?: VendorApplication };
+      if (!response.ok) throw new Error(result.error || "The application could not be reviewed.");
+      if (result.application) setVendorApplications((current) => current.map((item) => item.id === application.id ? result.application! : item));
+      if (status === "approved") {
+        const vendorsResponse = await fetch("/api/admin/vendors");
+        if (!vendorsResponse.ok) throw new Error("Application approved, but the vendor list could not be refreshed.");
+        setVendors(await vendorsResponse.json() as Vendor[]);
+        setVendorSavedMessage(`${application.business_name} approved and added as inactive. Complete setup before making it available.`);
+      } else {
+        setVendorSavedMessage(`${application.business_name} application rejected.`);
+      }
+    } catch (error) {
+      setVendorApplicationError(error instanceof Error ? error.message : "The application could not be reviewed.");
+    } finally {
+      setReviewingVendorApplicationId(null);
     }
   };
 
@@ -673,6 +945,159 @@ export default function AdminDashboard({
       }
     }
     setSavingRiderId(null);
+  };
+
+  const updateAgentAccountStatus = async (
+    agent: AgentAccount,
+    accountStatus: "approved" | "suspended"
+  ) => {
+    setSavingAgentId(agent.id);
+    setAgentAccountError("");
+    try {
+      const response = await fetch("/api/admin/agents", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ id: agent.id, accountStatus }),
+      });
+      const result = await response.json() as { error?: string; agent?: AgentAccount };
+      if (!response.ok || !result.agent) {
+        throw new Error(result.error || "Agent access could not be updated.");
+      }
+      setAgentAccounts((current) => current.map((item) => item.id === agent.id ? result.agent! : item));
+    } catch (error) {
+      setAgentAccountError(error instanceof Error ? error.message : "Agent access could not be updated.");
+    } finally {
+      setSavingAgentId(null);
+    }
+  };
+
+  const saveAgentCommission = async (agent: AgentAccount) => {
+    setSavingAgentId(agent.id);
+    setAgentAccountError("");
+    try {
+      const response = await fetch("/api/admin/agents", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ id: agent.id, commissionPerDelivery: agent.commission_per_delivery }),
+      });
+      const result = await response.json() as { error?: string; agent?: AgentAccount };
+      if (!response.ok || !result.agent) throw new Error(result.error || "Agent commission could not be saved.");
+      setAgentAccounts((current) => current.map((item) => item.id === agent.id ? result.agent! : item));
+      setLedger((current) => current ? { ...current, agents: current.agents.map((item) => item.id === agent.id ? { ...item, commission_per_delivery: result.agent!.commission_per_delivery } : item) } : current);
+    } catch (error) {
+      setAgentAccountError(error instanceof Error ? error.message : "Agent commission could not be saved.");
+    } finally {
+      setSavingAgentId(null);
+    }
+  };
+
+  const loadVendorCharges = async (orderId: number) => {
+    if (Object.prototype.hasOwnProperty.call(vendorChargesByOrder, orderId)) return;
+    setVendorChargesLoadingOrder(orderId);
+    setVendorChargeError("");
+    try {
+      const response = await fetch(`/api/admin/vendor-charges?orderId=${orderId}`, { cache: "no-store" });
+      const result = await response.json() as {
+        vendors?: Array<{ id: number; name: string }>;
+        charges?: VendorCharge[];
+        error?: string;
+      };
+      if (!response.ok) throw new Error(result.error || "Vendor charges could not be loaded.");
+      const charges = result.charges ?? [];
+      setVendorListsByOrder((current) => ({ ...current, [orderId]: result.vendors ?? [] }));
+      setVendorChargesByOrder((current) => ({ ...current, [orderId]: charges }));
+      setVendorChargeDrafts((current) => ({
+        ...current,
+        ...Object.fromEntries(charges.map((charge) => [`${orderId}:${charge.recipient_id}`, String(charge.amount)])),
+      }));
+    } catch (error) {
+      setVendorChargeError(error instanceof Error ? error.message : "Vendor charges could not be loaded.");
+    } finally {
+      setVendorChargesLoadingOrder(null);
+    }
+  };
+
+  const saveVendorCharge = async (orderId: number, vendorId: number) => {
+    const key = `${orderId}:${vendorId}`;
+    const amount = Number(vendorChargeDrafts[key]);
+    if (!Number.isFinite(amount) || amount <= 0) {
+      setVendorChargeError("Enter a positive vendor-confirmed amount.");
+      return;
+    }
+    setSavingVendorChargeKey(key);
+    setVendorChargeError("");
+    try {
+      const response = await fetch("/api/admin/vendor-charges", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ orderId, vendorId, amount }),
+      });
+      const result = await response.json() as { entry?: VendorCharge; error?: string };
+      if (!response.ok || !result.entry) throw new Error(result.error || "Vendor charge could not be saved.");
+      setVendorChargesByOrder((current) => ({
+        ...current,
+        [orderId]: [
+          ...(current[orderId] ?? []).filter((entry) => entry.recipient_id !== vendorId),
+          result.entry!,
+        ],
+      }));
+      setVendorChargeDrafts((current) => ({ ...current, [key]: String(result.entry!.amount) }));
+      setLedgerNotice("Vendor charge saved from the confirmed vendor amount.");
+      await loadAdminLedger();
+    } catch (error) {
+      setVendorChargeError(error instanceof Error ? error.message : "Vendor charge could not be saved.");
+    } finally {
+      setSavingVendorChargeKey(null);
+    }
+  };
+
+  const recordLedgerPayout = async () => {
+    const [recipientType, recipientIdValue] = payoutDraft.recipient.split(":");
+    setSavingPayout(true);
+    setLedgerError("");
+    setLedgerNotice("");
+    try {
+      const response = await fetch("/api/admin/ledger", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          recipientType,
+          recipientId: Number(recipientIdValue),
+          amount: Number(payoutDraft.amount),
+          paymentReference: payoutDraft.reference,
+          note: payoutDraft.note,
+        }),
+      });
+      const result = await response.json() as { error?: string };
+      if (!response.ok) throw new Error(result.error || "Payout could not be recorded.");
+      setLedgerNotice("Manual bank-transfer payout recorded.");
+      setPayoutDraft((current) => ({ ...current, amount: "", reference: "", note: "" }));
+      await loadAdminLedger();
+    } catch (error) {
+      setLedgerError(error instanceof Error ? error.message : "Payout could not be recorded.");
+    } finally {
+      setSavingPayout(false);
+    }
+  };
+
+  const inviteVendorPortal = async (vendorId: number) => {
+    setInvitingVendorId(vendorId);
+    setVendorInviteError("");
+    setVendorInviteNotice("");
+    try {
+      const response = await fetch("/api/admin/vendors/access", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ vendorId, email: vendorPortalEmails[vendorId] }),
+      });
+      const result = await response.json() as { error?: string; email?: string };
+      if (!response.ok) throw new Error(result.error || "Vendor portal invitation could not be sent.");
+      setVendorInviteNotice(`Portal setup link sent to ${result.email}.`);
+    } catch (error) {
+      setVendorInviteError(error instanceof Error ? error.message : "Vendor portal invitation could not be sent.");
+    } finally {
+      setInvitingVendorId(null);
+    }
   };
 
   /* =========================
@@ -727,12 +1152,47 @@ const saveOrderOperation = async (
   note: string
 ) => {
     setSavingOrderId(order.id);
-    const response = await fetch("/api/orders", { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ id: order.id, ...fields, eventType, note }) });
-    if (response.ok) {
-      const result = (await response.json()) as { order?: Order; event?: OrderEvent };
+    setOrderOperationError("");
+    try {
+      const response = await fetch("/api/orders", { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ id: order.id, ...fields, eventType, note }) });
+      const result = await response.json() as { error?: string; order?: Order; event?: OrderEvent };
+      if (!response.ok) throw new Error(result.error || "Order update could not be saved.");
       setOrders((current) => current.map((item) => item.id === order.id ? { ...item, ...(result.order || fields), events: result.event ? [result.event, ...(item.events || [])] : item.events } : item));
+    } catch (error) {
+      setOrderOperationError(error instanceof Error ? error.message : "Order update could not be saved.");
+    } finally {
+      setSavingOrderId(null);
     }
-    setSavingOrderId(null);
+  };
+
+  const deleteReviewedOrder = async (order: Order) => {
+    const confirmation = orderDeleteConfirmation?.orderId === order.id
+      ? orderDeleteConfirmation.text.trim()
+      : "";
+    if (confirmation !== String(order.id)) return;
+
+    setSavingOrderId(order.id);
+    setOrderDeleteError("");
+    try {
+      const response = await fetch("/api/orders", {
+        method: "DELETE",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ id: order.id, confirmation: confirmation.trim() }),
+      });
+      const result = (await response.json()) as { error?: string };
+      if (!response.ok) {
+        throw new Error(result.error || "Order could not be deleted.");
+      }
+
+      setOrders((current) => current.filter((item) => item.id !== order.id));
+      setOrderDeleteConfirmation(null);
+    } catch (error) {
+      setOrderDeleteError(
+        error instanceof Error ? error.message : "Order could not be deleted."
+      );
+    } finally {
+      setSavingOrderId(null);
+    }
   };
 
   /* =========================
@@ -821,16 +1281,19 @@ const saveOrderOperation = async (
               ["products", "Product Catalog"],
               ["vendors", "Vendors"],
               ["riders", "Riders"],
+              ["agents", "Agents"],
+              ["ledger", "Earnings ledger"],
               ["orders", "Operations"],
             ].map(([value, label]) => (
               <button
                 key={value}
                 type="button"
-                onClick={() =>
+                onClick={() => {
                   setActiveSection(
                     value as typeof activeSection
-                  )
-                }
+                  );
+                  if (value === "ledger") void loadAdminLedger();
+                }}
                 className={`shrink-0 rounded-xl px-4 py-2.5 text-sm font-semibold transition ${
                   activeSection === value
                     ? "bg-emerald-700 text-white shadow-md shadow-emerald-900/15"
@@ -1056,6 +1519,7 @@ const saveOrderOperation = async (
                       aria-selected={productSectionView === section}
                       onClick={() => {
                         setProductSectionView(section);
+                        setProductCategoryFilter("All");
                         setNewProduct((current) => ({ ...current, section }));
                       }}
                       className={`rounded-full px-4 py-2 text-sm font-semibold ${productSectionView === section ? "bg-green-600 text-white" : "bg-green-50 text-green-800 hover:bg-green-100"}`}
@@ -1066,13 +1530,57 @@ const saveOrderOperation = async (
                 })}
               </div>
 
+              <div className="mt-4 grid max-w-3xl gap-2 sm:grid-cols-[minmax(0,1fr)_220px]">
+                <div>
+                  <label htmlFor="admin-product-search" className="sr-only">Search products</label>
+                  <input
+                    id="admin-product-search"
+                    type="search"
+                    value={productSearchQuery}
+                    onChange={(event) => setProductSearchQuery(event.target.value)}
+                    placeholder="Search products by name, ID, or details"
+                    className="w-full rounded-lg border border-green-200 bg-white px-3 py-2 text-sm"
+                  />
+                </div>
+                <div>
+                  <label htmlFor="admin-product-category-filter" className="sr-only">Filter products by category</label>
+                  <select
+                    id="admin-product-category-filter"
+                    value={productCategoryFilter}
+                    onChange={(event) => setProductCategoryFilter(event.target.value)}
+                    className="w-full rounded-lg border border-green-200 bg-white px-3 py-2 text-sm"
+                  >
+                    <option value="All">All categories</option>
+                    {visibleProductCategories.map((category) => <option key={category} value={category}>{category}</option>)}
+                  </select>
+                </div>
+                <p aria-live="polite" className="text-xs text-gray-500 sm:col-span-2">
+                  {`${filteredVisibleProducts.length} of ${visibleProducts.length} products`}
+                </p>
+              </div>
+
               <section className="mt-4 rounded-xl border border-green-100 p-4" aria-label={`Manage ${productSectionView === "foodstuff" ? "grocery" : "fresh food"} categories`}>
                 <h3 className="font-semibold text-green-900">Manage categories</h3>
                 <p className="mt-1 text-sm text-gray-600">Deleting a category moves its products to Uncategorized; it never deletes the products.</p>
                 <div className="mt-3 flex flex-wrap gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setProductCategoryFilter("All")}
+                    aria-pressed={productCategoryFilter === "All"}
+                    className={`rounded-full border px-3 py-1 text-sm font-semibold ${productCategoryFilter === "All" ? "border-green-600 bg-green-600 text-white" : "border-green-100 bg-white text-green-950 hover:bg-green-50"}`}
+                  >
+                    All categories
+                  </button>
                   {visibleProductCategories.map((category) => (
                     <div key={category} className="flex items-center gap-2 rounded-full border border-green-100 bg-white py-1 pl-3 pr-1">
-                      <span className="text-sm text-green-950">{category}</span>
+                      <button
+                        type="button"
+                        onClick={() => setProductCategoryFilter(category)}
+                        aria-pressed={productCategoryFilter === category}
+                        className={`rounded-full px-2 py-1 text-sm font-semibold ${productCategoryFilter === category ? "bg-green-600 text-white" : "text-green-950 hover:bg-green-50"}`}
+                      >
+                        {category}
+                      </button>
                       <button
                         type="button"
                         onClick={() => deleteProductCategory(category)}
@@ -1129,9 +1637,12 @@ const saveOrderOperation = async (
                           ? "Unique ID (e.g. fresh-mango)"
                           : field === "subcategory"
                             ? "Subcategory (optional)"
+                          : field === "category"
+                            ? "Category (choose or type new)"
                           : field[0].toUpperCase() +
                             field.slice(1)
                       }
+                      list={field === "category" ? "admin-product-category-options" : undefined}
                       className="rounded-lg border border-green-200 px-3 py-2"
                       value={newProduct[field]}
                       onChange={(event) =>
@@ -1142,6 +1653,9 @@ const saveOrderOperation = async (
                       }
                     />
                   ))}
+                  <datalist id="admin-product-category-options">
+                    {visibleProductCategories.map((category) => <option key={category} value={category} />)}
+                  </datalist>
 
                   {/* NEW PRODUCT IMAGE */}
 
@@ -1236,6 +1750,7 @@ const saveOrderOperation = async (
                       const section = event.target.value as Product["section"];
                       setNewProduct((current) => ({ ...current, section }));
                       setProductSectionView(section);
+                      setProductCategoryFilter("All");
                     }}
                   >
                     <option value="foodstuff">Groceries</option>
@@ -1314,7 +1829,7 @@ const saveOrderOperation = async (
                 </p>
               ) : (
                 <div className="mt-4 grid gap-4 sm:grid-cols-2">
-                  {visibleProducts.map((product) => (
+                  {filteredVisibleProducts.map((product) => (
                     <div
                       key={product.id}
                       className="rounded-xl border border-green-100 p-4"
@@ -1573,7 +2088,7 @@ const saveOrderOperation = async (
                             type="button"
                             onClick={() =>
                               deleteProduct(
-                                product.id
+                                product
                               )
                             }
                             disabled={deletingProductCategory !== null || savingAllProducts}
@@ -1585,9 +2100,11 @@ const saveOrderOperation = async (
                       </div>
                     </div>
                   ))}
-                  {visibleProducts.length === 0 && (
+                  {filteredVisibleProducts.length === 0 && (
                     <p className="rounded-xl border border-dashed border-green-200 p-6 text-sm text-gray-600 sm:col-span-2">
-                      No {productSectionView === "foodstuff" ? "grocery" : "fresh food"} products yet. Add the first one above.
+                      {visibleProducts.length === 0
+                        ? `No ${productSectionView === "foodstuff" ? "grocery" : "fresh food"} products yet. Add the first one above.`
+                        : `No products match "${productSearchQuery.trim()}".`}
                     </p>
                   )}
                 </div>
@@ -1613,6 +2130,41 @@ const saveOrderOperation = async (
               </div>
               {vendorError && <p className="mt-3 rounded-lg bg-red-50 p-3 text-sm text-red-700">{vendorError}</p>}
               {vendorSavedMessage && <p role="status" className="mt-3 rounded-lg bg-green-50 p-3 text-sm text-green-800">{vendorSavedMessage}</p>}
+              {vendorApplicationError && <p role="alert" className="mt-3 rounded-lg bg-red-50 p-3 text-sm text-red-700">{vendorApplicationError}</p>}
+              <section className="mt-5 border-y border-green-100 py-5" aria-label="Vendor applications awaiting review">
+                <div className="flex flex-wrap items-baseline justify-between gap-2">
+                  <h3 className="font-semibold text-green-900">Applications awaiting review</h3>
+                  <span className="text-xs text-gray-500">{vendorApplications.filter((application) => application.status === "pending").length} pending</span>
+                </div>
+                <div className="mt-3 grid gap-3 lg:grid-cols-2">
+                  {vendorApplications.filter((application) => application.status === "pending").map((application) => (
+                    <article key={application.id} className="rounded-lg border border-amber-200 bg-amber-50/50 p-4">
+                      <div className="flex flex-wrap items-start justify-between gap-2">
+                        <div>
+                          <h4 className="font-semibold text-green-950">{application.business_name}</h4>
+                          <p className="mt-0.5 text-xs text-gray-600">{application.business_type} · {application.area}</p>
+                        </div>
+                        <time className="text-xs text-gray-500" dateTime={application.submitted_at}>{new Date(application.submitted_at).toLocaleDateString()}</time>
+                      </div>
+                      <p className="mt-3 text-sm text-gray-700">{application.owner_name} · {application.phone} · {application.email}</p>
+                      <p className="mt-1 text-sm text-gray-600">{application.address}{application.landmark ? ` · ${application.landmark}` : ""}</p>
+                      {application.description && <p className="mt-2 text-sm text-gray-700">{application.description}</p>}
+                      {application.supply_items?.length > 0 && <p className="mt-2 text-xs text-gray-600">Supplies: {application.supply_items.map((item) => item.name).filter(Boolean).join(", ")}</p>}
+                      <p className="mt-2 text-xs text-gray-600"><span className="font-semibold">Hours:</span> {vendorApplicationOpeningHours(application)}</p>
+                      <p className="mt-1 text-xs text-gray-600"><span className="font-semibold">Payout:</span> {vendorApplicationPayoutDetails(application)}</p>
+                      <div className="mt-4 flex flex-wrap gap-2">
+                        <button type="button" onClick={() => reviewVendorApplication(application, "approved")} disabled={reviewingVendorApplicationId !== null} className="rounded-lg bg-green-700 px-3 py-2 text-sm font-semibold text-white hover:bg-green-800 disabled:cursor-not-allowed disabled:opacity-60">
+                          {reviewingVendorApplicationId === application.id ? "Approving..." : "Approve for setup"}
+                        </button>
+                        <button type="button" onClick={() => reviewVendorApplication(application, "rejected")} disabled={reviewingVendorApplicationId !== null} className="rounded-lg border border-rose-200 bg-white px-3 py-2 text-sm font-semibold text-rose-700 hover:bg-rose-50 disabled:cursor-not-allowed disabled:opacity-60">
+                          Reject
+                        </button>
+                      </div>
+                    </article>
+                  ))}
+                  {vendorApplications.filter((application) => application.status === "pending").length === 0 && <p className="text-sm text-gray-500">No applications are waiting for review.</p>}
+                </div>
+              </section>
               <div className="mt-4 rounded-xl border border-green-100 bg-green-50/50 p-4">
                 <h3 className="font-semibold text-green-900">Start a vendor application</h3>
                 <VendorFields vendor={newVendor} products={products} meals={meals} onChange={setNewVendor} />
@@ -1642,6 +2194,163 @@ const saveOrderOperation = async (
               <div className="mt-4 rounded-xl border border-green-100 bg-green-50/50 p-4"><h3 className="font-semibold text-green-900">Add rider</h3><RiderFields rider={newRider} onChange={setNewRider} /><button type="button" onClick={() => saveRider(newRider)} disabled={savingRiderId === "new"} className="mt-3 rounded-full bg-green-600 px-4 py-2 text-sm font-semibold text-white disabled:opacity-60">{savingRiderId === "new" ? "Adding..." : "Add rider"}</button></div>
               <div className="mt-4 grid gap-4 lg:grid-cols-2">{riders.map((rider) => <div key={rider.id} className="rounded-xl border border-green-100 p-4"><RiderFields rider={rider} onChange={(next) => setRiders((current) => current.map((item) => item.id === rider.id ? { ...next, id: rider.id } : item))} /><p className="mt-2 text-xs text-gray-500">{rider.last_location_at ? `Last location: ${new Date(rider.last_location_at).toLocaleString()}` : "No live location reported yet"}</p><button type="button" onClick={() => saveRider(rider)} disabled={savingRiderId === rider.id} className="mt-3 rounded-full bg-green-600 px-4 py-2 text-sm font-semibold text-white disabled:opacity-60">{savingRiderId === rider.id ? "Saving..." : "Save rider"}</button></div>)}</div>
             </div>
+          )}
+
+          {activeSection === "agents" && (
+            <div className="pt-5">
+              <h2 className="text-xl font-bold text-green-900">Operations agent access</h2>
+              <p className="mt-1 text-sm text-gray-600">Agents sign up with their own email and password. Verify the email and approve access before they can use the citywide dispatch dashboard.</p>
+              {agentAccountError && <p role="alert" className="mt-3 rounded-lg bg-red-50 p-3 text-sm text-red-700">{agentAccountError} If this is a database setup issue, apply supabase/agent-profile-kyc.sql after supabase/agent-accounts-order-audit.sql.</p>}
+              <div className="mt-4 space-y-3">
+                {agentAccounts.length === 0 && !agentAccountError && <p className="text-sm text-gray-500">No agent applications yet.</p>}
+                {agentAccounts.map((agent) => (
+                  <article key={agent.id} className="rounded-xl border border-green-100 p-4">
+                    <div className="flex flex-wrap items-start justify-between gap-3">
+                      <div>
+                        <h3 className="font-semibold text-green-900">{agent.name}</h3>
+                        <p className="mt-1 text-sm text-gray-600">{agent.email}</p>
+                        <p className="mt-1 text-sm text-gray-600">{agent.phone || "Phone not provided"}{agent.whatsapp ? ` · WhatsApp ${agent.whatsapp}` : ""}</p>
+                        <p className="mt-1 text-sm text-gray-600">Service area: {agent.service_area || "Not provided"}</p>
+                        <p className="mt-1 text-xs text-gray-500">Applied {new Date(agent.created_at).toLocaleString()}</p>
+                        {agent.email_verified_at
+                          ? <p className="mt-1 text-xs font-semibold text-emerald-700">Email verified {new Date(agent.email_verified_at).toLocaleString()}</p>
+                          : <p className="mt-1 text-xs font-semibold text-amber-800">Email not verified</p>}
+                        {agent.approved_by && <p className="mt-1 text-xs text-gray-500">Last approved by {agent.approved_by}</p>}
+                      </div>
+                      <span className={`rounded-full px-3 py-1 text-xs font-bold ${agent.account_status === "approved" ? "bg-green-100 text-green-800" : agent.account_status === "suspended" ? "bg-red-100 text-red-800" : "bg-amber-100 text-amber-900"}`}>
+                        {agent.account_status === "approved" ? "Approved" : agent.account_status === "suspended" ? "Suspended" : "Pending approval"}
+                      </span>
+                    </div>
+                    <details className="mt-3 border border-green-100 bg-green-50/40 p-3">
+                      <summary className="cursor-pointer text-sm font-semibold text-green-900">Private agent KYC details (admin only)</summary>
+                      <div className="mt-3 flex flex-wrap items-start gap-4">
+                        {agent.profile_photo_url
+                          ? <img src={agent.profile_photo_url} alt={`${agent.name} private profile`} className="h-20 w-20 rounded-full border border-green-100 object-cover" />
+                          : <p className="flex h-20 w-20 items-center justify-center rounded-full bg-white text-xs text-gray-500">No photo</p>}
+                        <dl className="grid min-w-0 flex-1 gap-x-6 gap-y-2 text-sm sm:grid-cols-2">
+                          <div><dt className="text-xs text-gray-500">Date of birth</dt><dd className="font-medium">{agent.date_of_birth || "Not provided"}</dd></div>
+                          <div><dt className="text-xs text-gray-500">Emergency contact</dt><dd className="font-medium">{agent.emergency_contact_name || "Not provided"}{agent.emergency_contact_phone ? ` · ${agent.emergency_contact_phone}` : ""}</dd></div>
+                          <div><dt className="text-xs text-gray-500">Bank</dt><dd className="font-medium">{agent.bank_name || "Not provided"}</dd></div>
+                          <div><dt className="text-xs text-gray-500">Account name</dt><dd className="font-medium">{agent.bank_account_name || "Not provided"}</dd></div>
+                          <div><dt className="text-xs text-gray-500">Account number</dt><dd className="font-medium">{agent.bank_account_number || "Not provided"}</dd></div>
+                        </dl>
+                      </div>
+                    </details>
+                    <label className="mt-3 block max-w-xs text-sm font-semibold text-green-900">Commission per completed delivery (₦)
+                      <input type="number" min="0" step="0.01" value={agent.commission_per_delivery} onChange={(event) => setAgentAccounts((current) => current.map((item) => item.id === agent.id ? { ...item, commission_per_delivery: Number(event.target.value) } : item))} className="mt-1 block min-h-10 w-full rounded-lg border border-green-200 px-3 py-2 font-normal" />
+                    </label>
+                    <div className="mt-3 flex flex-wrap gap-2">
+                      <button type="button" disabled={savingAgentId === agent.id} onClick={() => saveAgentCommission(agent)} className="rounded-full border border-green-200 px-4 py-2 text-sm font-semibold text-green-800 disabled:opacity-50">
+                        {savingAgentId === agent.id ? "Saving..." : "Save commission"}
+                      </button>
+                      {agent.account_status !== "approved" && (
+                        <button type="button" disabled={savingAgentId === agent.id || !agent.email_verified_at} onClick={() => updateAgentAccountStatus(agent, "approved")} className="rounded-full bg-green-700 px-4 py-2 text-sm font-semibold text-white disabled:cursor-not-allowed disabled:opacity-50">
+                          {savingAgentId === agent.id ? "Saving..." : "Approve access"}
+                        </button>
+                      )}
+                      {agent.account_status !== "suspended" && (
+                        <button type="button" disabled={savingAgentId === agent.id} onClick={() => updateAgentAccountStatus(agent, "suspended")} className="rounded-full border border-red-200 px-4 py-2 text-sm font-semibold text-red-700 disabled:opacity-50">
+                          Suspend access
+                        </button>
+                      )}
+                    </div>
+                  </article>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {activeSection === "ledger" && (
+            <section className="pt-5">
+              <div className="flex flex-wrap items-end justify-between gap-3">
+                <div>
+                  <h2 className="text-xl font-bold text-green-900">Earnings ledger</h2>
+                  <p className="mt-1 text-sm text-gray-600">Vendor balances use confirmed vendor charges, not customer item prices. Record a payout only after the bank transfer has actually been sent.</p>
+                </div>
+                <button type="button" onClick={() => void loadAdminLedger()} disabled={ledgerLoading} className="rounded-lg border border-green-200 px-3 py-2 text-sm font-semibold text-green-800 disabled:opacity-50">{ledgerLoading ? "Refreshing..." : "Refresh ledger"}</button>
+              </div>
+              {ledgerError && <p role="alert" className="mt-4 rounded-lg bg-red-50 p-3 text-sm text-red-800">{ledgerError}</p>}
+              {ledgerNotice && <p role="status" className="mt-4 rounded-lg bg-green-50 p-3 text-sm text-green-800">{ledgerNotice}</p>}
+              {ledgerLoading && !ledger ? <p className="py-8 text-sm text-gray-500">Loading earnings ledger...</p> : ledger && (
+                <>
+                  <div className="mt-5 grid gap-4">
+                    <section className="rounded-xl border border-green-100 p-4">
+                      <h3 className="font-semibold text-green-900">Record an actual payout</h3>
+                      <p className="mt-1 text-sm text-gray-600">For vendors, enter the end-of-day amount actually transferred and its bank reference. This records the transfer; it does not send money.</p>
+                      <div className="mt-3 grid gap-2 sm:grid-cols-2">
+                        <select aria-label="Payout recipient" value={payoutDraft.recipient} onChange={(event) => setPayoutDraft((current) => ({ ...current, recipient: event.target.value }))} className="min-h-10 rounded-lg border border-green-200 bg-white px-3 text-sm">
+                          <option value="">Select recipient with a balance</option>
+                          {ledger.balances.filter((balance) => balance.available > 0).map((balance) => {
+                            const source = balance.recipientType === "vendor" ? ledger.vendors : balance.recipientType === "rider" ? ledger.riders : ledger.agents;
+                            const recipient = source.find((item) => item.id === balance.recipientId);
+                            return <option key={`${balance.recipientType}:${balance.recipientId}`} value={`${balance.recipientType}:${balance.recipientId}`}>{balance.recipientType} · {recipient?.name || `#${balance.recipientId}`} · ₦{balance.available.toLocaleString("en-NG", { minimumFractionDigits: 2 })}</option>;
+                          })}
+                        </select>
+                        <input aria-label="Payout amount" type="number" min="0.01" step="0.01" placeholder="Amount (₦)" value={payoutDraft.amount} onChange={(event) => setPayoutDraft((current) => ({ ...current, amount: event.target.value }))} className="min-h-10 rounded-lg border border-green-200 px-3 text-sm" />
+                        <input aria-label="Bank transfer reference" maxLength={120} placeholder="Bank transfer reference" value={payoutDraft.reference} onChange={(event) => setPayoutDraft((current) => ({ ...current, reference: event.target.value }))} className="min-h-10 rounded-lg border border-green-200 px-3 text-sm" />
+                        <input aria-label="Payout note" maxLength={500} placeholder="Note (optional)" value={payoutDraft.note} onChange={(event) => setPayoutDraft((current) => ({ ...current, note: event.target.value }))} className="min-h-10 rounded-lg border border-green-200 px-3 text-sm" />
+                      </div>
+                      <button type="button" onClick={() => void recordLedgerPayout()} disabled={savingPayout || !payoutDraft.recipient || !payoutDraft.amount || !payoutDraft.reference.trim()} className="mt-3 min-h-10 rounded-lg bg-green-700 px-4 text-sm font-semibold text-white disabled:opacity-50">{savingPayout ? "Recording..." : "Record actual transfer"}</button>
+                    </section>
+                  </div>
+
+                  <section className="mt-5">
+                    <h3 className="font-semibold text-green-900">Current balances</h3>
+                    <div className="mt-2 overflow-x-auto rounded-xl border border-green-100">
+                      <table className="w-full min-w-[640px] text-left text-sm">
+                        <thead className="bg-green-50 text-xs uppercase text-green-900"><tr><th className="px-3 py-2">Recipient</th><th className="px-3 py-2">Type</th><th className="px-3 py-2">Earned / charged</th><th className="px-3 py-2">Paid</th><th className="px-3 py-2">Still owed</th></tr></thead>
+                        <tbody className="divide-y divide-green-100">
+                          {ledger.balances.map((balance) => {
+                            const source = balance.recipientType === "vendor" ? ledger.vendors : balance.recipientType === "rider" ? ledger.riders : ledger.agents;
+                            const recipient = source.find((item) => item.id === balance.recipientId);
+                            return <tr key={`${balance.recipientType}:${balance.recipientId}`}><td className="px-3 py-2 font-medium">{recipient?.name || `#${balance.recipientId}`}</td><td className="px-3 py-2 capitalize">{balance.recipientType}</td><td className="px-3 py-2">₦{balance.totalEarned.toLocaleString("en-NG", { minimumFractionDigits: 2 })}</td><td className="px-3 py-2">₦{balance.totalPaid.toLocaleString("en-NG", { minimumFractionDigits: 2 })}</td><td className="px-3 py-2 font-semibold">₦{balance.available.toLocaleString("en-NG", { minimumFractionDigits: 2 })}</td></tr>;
+                          })}
+                          {ledger.balances.length === 0 && <tr><td colSpan={5} className="px-3 py-5 text-center text-gray-500">No earnings have been recorded yet.</td></tr>}
+                        </tbody>
+                      </table>
+                    </div>
+                  </section>
+
+                  <section className="mt-6">
+                    <h3 className="font-semibold text-green-900">Vendor portal access</h3>
+                    <p className="mt-1 text-sm text-gray-600">Send a one-time setup link to let a vendor create their own password.</p>
+                    {vendorInviteError && <p role="alert" className="mt-2 rounded-lg bg-red-50 p-3 text-sm text-red-800">{vendorInviteError}</p>}
+                    {vendorInviteNotice && <p role="status" className="mt-2 rounded-lg bg-green-50 p-3 text-sm text-green-800">{vendorInviteNotice}</p>}
+                    <div className="mt-3 grid gap-3 md:grid-cols-2">
+                      {ledger.vendors.map((vendor) => (
+                        <article key={vendor.id} className="rounded-xl border border-green-100 p-4">
+                          <h4 className="font-semibold text-green-900">{vendor.name} {vendor.active ? "" : "(inactive)"}</h4>
+                          <p className="mt-1 text-xs text-gray-500">{vendor.portalSetupComplete ? "Portal password set" : vendor.portalAccountStatus ? "Setup link issued; password not set" : "No portal account yet"}</p>
+                          <p className="mt-1 text-xs text-gray-600">{[vendor.bankName, vendor.accountName, vendor.accountNumber ? `Account ${vendor.accountNumber}` : ""].filter(Boolean).join(" · ") || "No payout bank details on file"}</p>
+                          <div className="mt-3 flex flex-wrap gap-2">
+                            <input type="email" aria-label={`Portal email for ${vendor.name}`} value={vendorPortalEmails[vendor.id] ?? vendor.email} onChange={(event) => setVendorPortalEmails((current) => ({ ...current, [vendor.id]: event.target.value }))} placeholder="Vendor portal email" className="min-h-10 min-w-0 flex-1 rounded-lg border border-green-200 px-3 text-sm" />
+                            <button type="button" onClick={() => void inviteVendorPortal(vendor.id)} disabled={invitingVendorId === vendor.id} className="min-h-10 rounded-lg border border-green-200 px-3 text-sm font-semibold text-green-800 disabled:opacity-50">{invitingVendorId === vendor.id ? "Sending..." : "Send setup link"}</button>
+                          </div>
+                        </article>
+                      ))}
+                      {ledger.vendors.length === 0 && <p className="text-sm text-gray-500">No vendors are available yet.</p>}
+                    </div>
+                  </section>
+
+                  <section className="mt-6 grid gap-4 lg:grid-cols-2">
+                    <div className="rounded-xl border border-green-100 p-4">
+                      <h3 className="font-semibold text-green-900">Recent ledger activity</h3>
+                      <ul className="mt-2 divide-y divide-green-50">
+                        {ledger.entries.slice(0, 20).map((entry) => <li key={entry.id} className="flex justify-between gap-3 py-2 text-sm"><div><p className="font-medium">{entry.recipient_name} · {entry.metadata?.legacy_customer_price_model ? "Legacy estimate (excluded)" : entry.entry_type === "vendor_charge" ? "Vendor charge" : entry.entry_type.replaceAll("_", " ")}</p><p className="text-xs text-gray-500">{entry.description}</p></div><span className="shrink-0">₦{Number(entry.amount).toLocaleString("en-NG", { minimumFractionDigits: 2 })}</span></li>)}
+                        {ledger.entries.length === 0 && <li className="py-3 text-sm text-gray-500">No ledger entries yet.</li>}
+                      </ul>
+                    </div>
+                    <div className="rounded-xl border border-green-100 p-4">
+                      <h3 className="font-semibold text-green-900">Recent payouts</h3>
+                      <ul className="mt-2 divide-y divide-green-50">
+                        {ledger.payouts.slice(0, 20).map((payout) => <li key={payout.id} className="flex justify-between gap-3 py-2 text-sm"><div><p className="font-medium">{payout.recipient_name} · {payout.recipient_type}</p><p className="text-xs text-gray-500">Ref {payout.payment_reference} · {new Date(payout.paid_at).toLocaleString()}</p></div><span className="shrink-0">₦{Number(payout.amount).toLocaleString("en-NG", { minimumFractionDigits: 2 })}</span></li>)}
+                        {ledger.payouts.length === 0 && <li className="py-3 text-sm text-gray-500">No manual payouts have been recorded.</li>}
+                      </ul>
+                    </div>
+                  </section>
+                </>
+              )}
+            </section>
           )}
 
           {/* =========================
@@ -1744,30 +2453,147 @@ const saveOrderOperation = async (
               <h2 className="text-xl font-bold text-green-900">ChopHub Operations</h2>
               <p className="mt-1 text-gray-600">Track what must happen next for every customer order. Vendor and rider coordination stays with the ChopHub team by phone.</p>
               <div className="mt-5 grid gap-3 sm:grid-cols-2 lg:grid-cols-5">{[["new", "New orders"], ["vendor_confirmation", "Awaiting vendor calls"], ["pickup_in_progress", "Preparing pickup"], ["out_for_delivery", "Out for delivery"], ["delivered", "Delivered"]].map(([status, label]) => <div key={status} className="rounded-xl border border-green-100 bg-green-50/50 p-4"><p className="text-2xl font-bold text-green-800">{orders.filter((order) => order.status === status).length}</p><p className="mt-1 text-sm text-gray-600">{label}</p></div>)}</div>
+              {orderOperationError && <p role="alert" className="mt-4 rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-800">{orderOperationError}</p>}
 
-              <div className="mt-5 flex gap-2 border-b border-green-100">
-                <button type="button" onClick={() => setOrderView("active")} aria-pressed={orderView === "active"} className={`border-b-2 px-3 py-2 text-sm font-semibold ${orderView === "active" ? "border-green-600 text-green-800" : "border-transparent text-gray-500 hover:text-green-700"}`}>Active Orders</button>
-                <button type="button" onClick={() => setOrderView("history")} aria-pressed={orderView === "history"} className={`border-b-2 px-3 py-2 text-sm font-semibold ${orderView === "history" ? "border-green-600 text-green-800" : "border-transparent text-gray-500 hover:text-green-700"}`}>History ({orders.filter((order) => order.status === "delivered").length})</button>
+              <div className="mt-5 flex flex-wrap gap-2 border-b border-green-100">
+                <button type="button" onClick={() => { setOrderView("active"); setExpandedOrderId(null); }} aria-pressed={orderView === "active"} className={`border-b-2 px-3 py-2 text-sm font-semibold ${orderView === "active" ? "border-green-600 text-green-800" : "border-transparent text-gray-500 hover:text-green-700"}`}>Active Orders</button>
+                <button type="button" onClick={() => { setOrderView("history"); setExpandedOrderId(null); }} aria-pressed={orderView === "history"} className={`border-b-2 px-3 py-2 text-sm font-semibold ${orderView === "history" ? "border-green-600 text-green-800" : "border-transparent text-gray-500 hover:text-green-700"}`}>History / cancelled ({orders.filter((order) => order.status === "delivered" || order.status === "cancelled").length})</button>
+                <button type="button" onClick={() => { setOrderView("review"); setExpandedOrderId(null); }} aria-pressed={orderView === "review"} className={`border-b-2 px-3 py-2 text-sm font-semibold ${orderView === "review" ? "border-amber-600 text-amber-800" : "border-transparent text-gray-500 hover:text-amber-700"}`}>Needs review ({flaggedOrders.length})</button>
               </div>
 
-              {visibleOrders.some((order) => order.status === "exception" || order.attention_reason) && <section className="mt-5 rounded-xl border border-red-100 bg-red-50 p-4"><h3 className="font-bold text-red-800">Needs attention</h3><div className="mt-3 space-y-2">{visibleOrders.filter((order) => order.status === "exception" || order.attention_reason).map((order) => <p key={order.id} className="text-sm text-red-800">Order #{order.id}: {order.attention_reason || "Operations issue needs follow-up"}</p>)}</div></section>}
+              <div className="mt-4 grid gap-2 sm:grid-cols-[minmax(12rem,1fr)_auto_auto_auto]">
+                <input type="search" aria-label="Search orders" placeholder="Search order, customer, area, rider..." value={orderSearchQuery} onChange={(event) => setOrderSearchQuery(event.target.value)} className="min-h-10 rounded-lg border border-green-200 px-3 text-sm" />
+                <select aria-label="Filter by order status" value={orderStatusFilter} onChange={(event) => setOrderStatusFilter(event.target.value)} className="min-h-10 rounded-lg border border-green-200 bg-white px-3 text-sm">
+                  <option value="all">All statuses</option>
+                  {orderStatuses.map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+                </select>
+                <select aria-label="Filter by payment status" value={orderPaymentFilter} onChange={(event) => setOrderPaymentFilter(event.target.value)} className="min-h-10 rounded-lg border border-green-200 bg-white px-3 text-sm">
+                  <option value="all">All payments</option>
+                  <option value="paid">Paid</option>
+                  <option value="pending">Pending</option>
+                  <option value="failed">Failed</option>
+                  <option value="unpaid">Unpaid / legacy</option>
+                </select>
+                <button type="button" onClick={() => { setOrderSearchQuery(""); setOrderStatusFilter("all"); setOrderPaymentFilter("all"); }} disabled={!orderSearchQuery && orderStatusFilter === "all" && orderPaymentFilter === "all"} className="min-h-10 rounded-lg border border-green-200 px-3 text-sm font-semibold text-green-800 disabled:opacity-45">Clear filters</button>
+              </div>
+              <p className="mt-2 text-xs text-gray-500">Showing {filteredVisibleOrders.length} of {visibleOrders.length} orders. Expand an order to view details and actions; only one order opens at a time.</p>
 
-              <div className="mt-5 space-y-4">
-                {visibleOrders.length === 0 && (
+              {orderDeleteError && <p role="alert" className="mt-4 rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-800">{orderDeleteError}</p>}
+
+              {filteredVisibleOrders.some((order) => order.status === "exception" || order.attention_reason) && <details className="mt-5 rounded-xl border border-red-100 bg-red-50 p-4"><summary className="cursor-pointer font-bold text-red-800">Needs attention ({filteredVisibleOrders.filter((order) => order.status === "exception" || order.attention_reason).length})</summary><div className="mt-3 space-y-2">{filteredVisibleOrders.filter((order) => order.status === "exception" || order.attention_reason).map((order) => <p key={order.id} className="text-sm text-red-800">Order #{order.id}: {order.attention_reason || "Operations issue needs follow-up"}</p>)}</div></details>}
+
+              <div className="mt-4 space-y-2">
+                {filteredVisibleOrders.length === 0 && (
                   <p className="text-sm text-gray-500">
-                    {orderView === "history"
-                      ? "No delivered orders yet."
-                      : orders.length === 0
+                    {normalizedOrderSearch || orderStatusFilter !== "all" || orderPaymentFilter !== "all"
+                      ? "No orders match the current search and filters."
+                      : orderView === "history"
+                      ? "No delivered or cancelled orders yet."
+                      : orderView === "review"
+                        ? "No orders need review."
+                        : orders.length === 0
                         ? "No stored orders yet."
                         : "No active orders."}
                   </p>
                 )}
 
-                {visibleOrders.map((order) => (
-                  <div
-                    key={order.id}
-                    className="rounded-xl border border-green-100 p-4"
-                  >
+                {filteredVisibleOrders.map((order) => {
+                  const isExpanded = expandedOrderId === order.id;
+                  const paymentStatus = order.payment_status?.trim().toLowerCase();
+                  const paymentLabel = paymentStatus === "paid"
+                    ? "Paid"
+                    : paymentStatus === "pending"
+                      ? "Pending payment"
+                      : paymentStatus === "failed"
+                        ? "Payment failed"
+                        : "Unpaid / legacy";
+                  return (
+                  <article key={order.id} className="overflow-hidden rounded-xl border border-green-100 bg-white">
+                    <button
+                      type="button"
+                      aria-expanded={isExpanded}
+                      aria-controls={`order-details-${order.id}`}
+                      onClick={() => {
+                        if (isExpanded) {
+                          setExpandedOrderId(null);
+                        } else {
+                          setExpandedOrderId(order.id);
+                          void loadVendorCharges(order.id);
+                        }
+                      }}
+                      className="flex w-full flex-wrap items-center justify-between gap-3 p-4 text-left hover:bg-green-50/50"
+                    >
+                      <span className="min-w-0 flex-1">
+                        <span className="flex flex-wrap items-center gap-2">
+                          <span className="font-bold text-green-900">Order #{order.id}</span>
+                          <span className="rounded-full bg-green-50 px-2 py-1 text-xs font-semibold text-green-800">{getOrderStatusLabel(order.status)}</span>
+                          <span className={`rounded-full px-2 py-1 text-xs font-semibold ${paymentStatus === "paid" ? "bg-emerald-100 text-emerald-800" : "bg-amber-50 text-amber-800"}`}>{paymentLabel}</span>
+                        </span>
+                        <span className="mt-1 block truncate text-sm font-medium text-slate-800">{order.customer_name || "Customer"} · {order.delivery_area || "Area not set"}</span>
+                        <span className="mt-1 block text-xs text-slate-500">{new Date(order.created_at).toLocaleString()} · Rider: {order.rider_name || "Not assigned"} · Agent: {order.assigned_agent_name || "Unassigned"}</span>
+                      </span>
+                      <span className="shrink-0 rounded-lg border border-green-200 px-3 py-2 text-sm font-semibold text-green-800">{isExpanded ? "Hide details" : "Manage order"}</span>
+                    </button>
+                    {isExpanded && <div id={`order-details-${order.id}`} className="border-t border-green-100 p-4">
+                  {orderView === "review" && (
+                    <section className="mb-4 rounded-lg border border-amber-200 bg-amber-50 p-3">
+                      <h3 className="font-semibold text-amber-900">Flagged for manual review</h3>
+                      <ul className="mt-1 list-inside list-disc text-sm text-amber-900">
+                        {getOrderReviewReasons(order).map((reason) => <li key={reason}>{reason}</li>)}
+                      </ul>
+                      {order.payment_status?.trim().toLowerCase() === "paid" ? (
+                        <p className="mt-2 text-sm font-semibold text-red-800">Paid orders are protected and cannot be deleted.</p>
+                      ) : canDeleteReviewedOrder(order) ? (
+                        orderDeleteConfirmation?.orderId === order.id ? (
+                          <div className="mt-3 rounded-lg border border-red-200 bg-white p-3">
+                            <label htmlFor={`delete-order-confirmation-${order.id}`} className="block text-sm font-semibold text-red-900">
+                              This permanently deletes the order and linked items/activity. Type {order.id} to confirm.
+                            </label>
+                            <input
+                              id={`delete-order-confirmation-${order.id}`}
+                              type="text"
+                              inputMode="numeric"
+                              value={orderDeleteConfirmation.text}
+                              onChange={(event) => setOrderDeleteConfirmation({ orderId: order.id, text: event.target.value })}
+                              className="mt-2 w-full rounded-lg border border-red-200 px-3 py-2 text-sm"
+                            />
+                            <div className="mt-2 flex flex-wrap gap-2">
+                              <button
+                                type="button"
+                                disabled={savingOrderId === order.id || orderDeleteConfirmation.text.trim() !== String(order.id)}
+                                onClick={() => deleteReviewedOrder(order)}
+                                className="rounded-lg bg-red-700 px-3 py-2 text-sm font-semibold text-white disabled:opacity-60"
+                              >
+                                {savingOrderId === order.id ? "Deleting..." : "Confirm permanent deletion"}
+                              </button>
+                              <button
+                                type="button"
+                                disabled={savingOrderId === order.id}
+                                onClick={() => setOrderDeleteConfirmation(null)}
+                                className="rounded-lg border border-gray-300 px-3 py-2 text-sm font-semibold text-gray-700 disabled:opacity-60"
+                              >
+                                Cancel
+                              </button>
+                            </div>
+                          </div>
+                        ) : (
+                          <button
+                            type="button"
+                            disabled={savingOrderId === order.id}
+                            onClick={() => {
+                              setOrderDeleteError("");
+                              setOrderDeleteConfirmation({ orderId: order.id, text: "" });
+                            }}
+                            className="mt-3 rounded-lg bg-red-700 px-3 py-2 text-sm font-semibold text-white disabled:opacity-60"
+                          >
+                            Permanently delete after review
+                          </button>
+                        )
+                      ) : (
+                        <p className="mt-2 text-sm text-gray-700">This order no longer meets the deletion review rules. Refresh the page before taking action.</p>
+                      )}
+                    </section>
+                  )}
                     <div className="flex flex-wrap justify-between gap-2">
                       <p className="font-semibold text-green-900">
                         Order #{order.id}
@@ -1803,7 +2629,23 @@ const saveOrderOperation = async (
                         Payment: {order.payment_status === "paid" ? "Paid" : order.payment_status === "pending" ? "Awaiting confirmation" : order.payment_status === "failed" ? "Failed" : "Legacy order"}
                         {order.payment_method ? ` · ${order.payment_method === "paystack" ? "Paystack" : "Bank transfer"}` : ""}
                       </p>
-                      {order.payment_status === "pending" && order.payment_method === "bank_transfer" && <button type="button" disabled={savingOrderId === order.id} onClick={() => saveOrderOperation(order, { paymentStatus: "paid", status: "new" }, "payment_confirmed", "ChopHub manually confirmed the bank transfer.")} className="mt-2 rounded-lg bg-green-700 px-3 py-2 text-xs font-semibold text-white disabled:opacity-60">Confirm transfer received</button>}
+                      {order.payment_status === "paid" && <p className="mt-1 text-xs text-green-900">Customer received: {order.amount_received != null ? `₦${Number(order.amount_received).toLocaleString("en-NG", { minimumFractionDigits: 2 })}` : "Not recorded separately for this older payment"}</p>}
+                      {order.payment_status === "pending" && order.payment_method === "bank_transfer" && (
+                        <div className="mt-2 flex flex-wrap items-end gap-2">
+                          <label className="text-xs font-semibold text-green-900">Amount actually received (₦)
+                            <input type="number" min="0.01" step="0.01" value={receivedAmountDrafts[order.id] ?? ""} onChange={(event) => setReceivedAmountDrafts((current) => ({ ...current, [order.id]: event.target.value }))} className="mt-1 block min-h-10 w-48 rounded-lg border border-green-200 bg-white px-3 text-sm font-normal" />
+                          </label>
+                          <button
+                            type="button"
+                            disabled={savingOrderId === order.id || !receivedAmountDrafts[order.id]}
+                            onClick={() => saveOrderOperation(order, { paymentStatus: "paid", receivedAmount: Number(receivedAmountDrafts[order.id]), status: "new" }, "payment_confirmed", "ChopHub manually confirmed the full bank transfer.")}
+                            className="min-h-10 rounded-lg bg-green-700 px-3 py-2 text-xs font-semibold text-white disabled:opacity-60"
+                          >
+                            Confirm full amount received
+                          </button>
+                          <p className="w-full text-xs text-gray-600">Must match the full order total of ₦{Number(order.total_amount || 0).toLocaleString("en-NG", { minimumFractionDigits: 2 })}; partial and overpayments are not supported here.</p>
+                        </div>
+                      )}
                       {order.payment_status && order.payment_status !== "paid" && <p className="mt-1 text-xs text-amber-800">Do not contact vendors or assign a rider until payment is confirmed.</p>}
                     </div>
                     {typeof order.total_amount === "number" && <div className="mt-3 grid gap-1 rounded-lg bg-gray-50 p-3 text-xs text-gray-700 sm:grid-cols-2">
@@ -1814,6 +2656,34 @@ const saveOrderOperation = async (
                       <span className="font-bold text-green-900">Order total: ₦{Number(order.total_amount).toLocaleString()}</span>
                       {order.pickup_vendors?.length ? <span>Selected nearest vendors: {order.pickup_vendors.map((vendor) => vendor.name).join(", ")}</span> : null}
                     </div>}
+                    <section className="mt-3 rounded-lg border border-emerald-100 bg-white p-3">
+                      <h3 className="text-sm font-semibold text-emerald-900">Vendor charges (actual vendor costs)</h3>
+                      <p className="mt-1 text-xs text-gray-600">Enter the amount each vendor confirmed for this order. These charges, not the customer item prices, build the vendor&apos;s outstanding balance.</p>
+                      {vendorChargeError && <p role="alert" className="mt-2 rounded bg-red-50 p-2 text-xs text-red-800">{vendorChargeError}</p>}
+                      {vendorChargesLoadingOrder === order.id ? <p className="mt-2 text-xs text-gray-500">Loading vendor charges...</p> : (
+                        vendorListsByOrder[order.id]?.length ? (
+                          <div className="mt-3 space-y-2">
+                            {vendorListsByOrder[order.id].map((vendor) => {
+                              const key = `${order.id}:${vendor.id}`;
+                              const savedCharge = vendorChargesByOrder[order.id]?.find((charge) => charge.recipient_id === vendor.id);
+                              return (
+                                <div key={vendor.id} className="grid gap-2 rounded border border-emerald-50 p-2 sm:grid-cols-[minmax(0,1fr)_12rem_auto] sm:items-end">
+                                  <div>
+                                    <p className="text-sm font-medium text-gray-800">{vendor.name}</p>
+                                    {savedCharge && <p className="text-xs text-emerald-800">Recorded: ₦{Number(savedCharge.amount).toLocaleString("en-NG", { minimumFractionDigits: 2 })}</p>}
+                                  </div>
+                                  <label className="text-xs font-medium text-gray-700">Confirmed charge (₦)
+                                    <input type="number" min="0.01" step="0.01" value={vendorChargeDrafts[key] ?? ""} onChange={(event) => setVendorChargeDrafts((current) => ({ ...current, [key]: event.target.value }))} disabled={order.payment_status !== "paid"} className="mt-1 min-h-10 w-full rounded border border-emerald-100 px-2 text-sm" />
+                                  </label>
+                                  <button type="button" onClick={() => void saveVendorCharge(order.id, vendor.id)} disabled={order.payment_status !== "paid" || savingVendorChargeKey === key || !vendorChargeDrafts[key]} className="min-h-10 rounded bg-emerald-700 px-3 py-2 text-xs font-semibold text-white disabled:opacity-50">{savingVendorChargeKey === key ? "Saving..." : savedCharge ? "Update charge" : "Record charge"}</button>
+                                </div>
+                              );
+                            })}
+                          </div>
+                        ) : <p className="mt-2 text-xs text-gray-500">No vendor has been attributed to this order.</p>
+                      )}
+                      {order.payment_status !== "paid" && <p className="mt-2 text-xs text-amber-800">Confirm customer payment before recording vendor charges.</p>}
+                    </section>
 
                     <p className="mt-1 text-sm text-gray-600">
                       {order.customer_name} ·{" "}
@@ -1833,10 +2703,22 @@ const saveOrderOperation = async (
                     <div className="mt-4 grid gap-2 sm:grid-cols-2"><a href={`tel:${order.customer_phone}`} className="rounded-lg border border-green-200 px-3 py-2 text-center text-sm font-semibold text-green-800 hover:bg-green-50">Call customer</a><button type="button" disabled={savingOrderId === order.id || Boolean(order.payment_status && order.payment_status !== "paid")} onClick={() => updateOrderStatus(order, "vendor_confirmation", "vendor_call_needed", "Vendor confirmation required")} className="rounded-lg bg-green-600 px-3 py-2 text-sm font-semibold text-white disabled:opacity-60">Call vendors</button><button type="button" disabled={savingOrderId === order.id || Boolean(order.payment_status && order.payment_status !== "paid")} onClick={() => updateOrderStatus(order, "vendors_confirmed", "vendors_confirmed", "All required items confirmed by vendors")} className="rounded-lg border border-green-200 px-3 py-2 text-sm font-semibold text-green-800 hover:bg-green-50">Confirm vendors</button><button type="button" disabled={savingOrderId === order.id || Boolean(order.payment_status && order.payment_status !== "paid")} onClick={() => updateOrderStatus(order, "pickup_in_progress", "pickup_started", "Rider started vendor pickups")} className="rounded-lg border border-green-200 px-3 py-2 text-sm font-semibold text-green-800 hover:bg-green-50">Start pickup</button><button type="button" disabled={savingOrderId === order.id || Boolean(order.payment_status && order.payment_status !== "paid")} onClick={() => updateOrderStatus(order, "items_collected", "items_collected", "All items collected from vendors")} className="rounded-lg border border-green-200 px-3 py-2 text-sm font-semibold text-green-800 hover:bg-green-50">Items collected</button><button type="button" disabled={savingOrderId === order.id || Boolean(order.payment_status && order.payment_status !== "paid")} onClick={() => updateOrderStatus(order, "out_for_delivery", "out_for_delivery", "Rider is heading to the customer")} className="rounded-lg border border-green-200 px-3 py-2 text-sm font-semibold text-green-800 hover:bg-green-50">Out for delivery</button><button type="button" disabled={savingOrderId === order.id || Boolean(order.payment_status && order.payment_status !== "paid")} onClick={() => updateOrderStatus(order, "delivered", "delivered", "Order delivered to customer")} className="rounded-lg bg-green-600 px-3 py-2 text-sm font-semibold text-white disabled:opacity-60">Mark delivered</button></div>
                     <div className="mt-4 grid gap-2 rounded-xl bg-green-50/60 p-3 sm:grid-cols-3"><input disabled={Boolean(order.payment_status && order.payment_status !== "paid")} placeholder="Rider name" value={riderDrafts[order.id]?.name ?? order.rider_name ?? ""} onChange={(event) => setRiderDrafts((current) => ({ ...current, [order.id]: { name: event.target.value, phone: current[order.id]?.phone ?? order.rider_phone ?? "" } }))} className="rounded-lg border border-green-200 bg-white px-3 py-2 text-sm" /><input disabled={Boolean(order.payment_status && order.payment_status !== "paid")} placeholder="Rider phone" value={riderDrafts[order.id]?.phone ?? order.rider_phone ?? ""} onChange={(event) => setRiderDrafts((current) => ({ ...current, [order.id]: { name: current[order.id]?.name ?? order.rider_name ?? "", phone: event.target.value } }))} className="rounded-lg border border-green-200 bg-white px-3 py-2 text-sm" /><button type="button" disabled={savingOrderId === order.id || Boolean(order.payment_status && order.payment_status !== "paid")} onClick={() => { const rider = riderDrafts[order.id] || { name: order.rider_name || "", phone: order.rider_phone || "" }; saveOrderOperation(order, { riderName: rider.name, riderPhone: rider.phone, status: "rider_assigned" }, "rider_assigned", `Rider assigned: ${rider.name || "Unspecified"}`); }} className="rounded-lg bg-green-600 px-3 py-2 text-sm font-semibold text-white disabled:opacity-60">Assign rider</button></div>
                     <label className="mt-3 block text-sm font-semibold text-green-900">Assign from rider directory<select value={order.rider_id ?? ""} disabled={Boolean(order.payment_status && order.payment_status !== "paid")} onChange={(event) => { const rider = riders.find((item) => item.id === Number(event.target.value)); if (rider) saveOrderOperation(order, { riderId: rider.id, riderName: rider.name, riderPhone: rider.phone, status: "rider_assigned" }, "rider_assigned", `Rider assigned: ${rider.name}`); }} className="mt-1 w-full rounded-lg border border-green-200 px-3 py-2 text-sm font-normal text-gray-800"><option value="">Select available rider</option>{riders.filter((rider) => rider.availability === "available" || rider.id === order.rider_id).map((rider) => <option key={rider.id} value={rider.id}>{rider.name} · {rider.base_area || "No base area"}</option>)}</select></label>
+                    <label className="mt-3 block text-sm font-semibold text-green-900">Responsible agent
+                      <select value={order.assigned_agent_id ?? ""} disabled={savingOrderId === order.id} onChange={(event) => {
+                        const nextAgentId = event.target.value ? Number(event.target.value) : null;
+                        const agent = agentAccounts.find((item) => item.id === nextAgentId);
+                        void saveOrderOperation(order, { assignedAgentId: nextAgentId }, "agent_reassigned", agent ? `Order responsibility assigned to ${agent.name}.` : "Order responsibility cleared by admin.");
+                      }} className="mt-1 w-full rounded-lg border border-green-200 px-3 py-2 text-sm font-normal text-gray-800">
+                        <option value="">Unassigned</option>
+                        {agentAccounts.filter((agent) => agent.account_status === "approved").map((agent) => <option key={agent.id} value={agent.id}>{agent.name}</option>)}
+                      </select>
+                    </label>
                     <div className="mt-3 flex gap-2"><input placeholder="Issue or callback note" value={attentionDrafts[order.id] ?? order.attention_reason ?? ""} onChange={(event) => setAttentionDrafts((current) => ({ ...current, [order.id]: event.target.value }))} className="min-w-0 flex-1 rounded-lg border border-red-100 px-3 py-2 text-sm" /><button type="button" disabled={savingOrderId === order.id} onClick={() => { const note = attentionDrafts[order.id] ?? order.attention_reason ?? "Operations issue needs follow-up"; saveOrderOperation(order, { attentionReason: note, status: "exception" }, "attention_needed", note); }} className="rounded-lg border border-red-200 px-3 py-2 text-sm font-semibold text-red-700 hover:bg-red-50">Flag issue</button></div>
-                    {(order.events || []).length > 0 && <div className="mt-4 border-t border-green-100 pt-3"><p className="text-xs font-bold uppercase tracking-wide text-gray-500">Activity</p><div className="mt-2 space-y-1">{order.events?.slice(0, 4).map((event) => <p key={event.id} className="text-xs text-gray-600">{new Date(event.created_at).toLocaleString()} · {event.note || event.event_type}</p>)}</div></div>}
-                  </div>
-                ))}
+                    {(order.events || []).length > 0 && <div className="mt-4 border-t border-green-100 pt-3"><p className="text-xs font-bold uppercase tracking-wide text-gray-500">Activity</p><div className="mt-2 space-y-1">{order.events?.slice(0, 4).map((event) => <p key={event.id} className="text-xs text-gray-600">{new Date(event.created_at).toLocaleString()} · {event.actor_type ? `${event.actor_type}${event.actor_name ? ` · ${event.actor_name}` : ""}` : "Recorded activity"}{event.from_status && event.to_status ? ` · ${getOrderStatusLabel(event.from_status)} → ${getOrderStatusLabel(event.to_status)}` : ""} · {event.note || event.event_type}{event.reason ? ` · Reason: ${event.reason}` : ""}</p>)}</div></div>}
+                    </div>}
+                  </article>
+                  );
+                })}
               </div>
 
               <a
@@ -1859,7 +2741,9 @@ function VendorFields({ vendor, products, meals, onChange }: { vendor: Omit<Vend
   const assignedMealIds = Array.isArray(vendor.mealIds) ? vendor.mealIds : [];
   const assignedProductIds = Array.isArray(vendor.productIds) ? vendor.productIds : [];
   const assignedMealPrices = vendor.mealPrices && typeof vendor.mealPrices === "object" ? vendor.mealPrices : {};
+  const assignedMealAddonPrices = vendor.mealAddonPrices && typeof vendor.mealAddonPrices === "object" ? vendor.mealAddonPrices : {};
   const assignedMealDays = vendor.mealDays && typeof vendor.mealDays === "object" ? vendor.mealDays : {};
+  const mealAddonNames = ["Chicken", "Goat Meat", "Beef", "Fish", "Fried Plantain", "Salad"];
   const defaultMealDays = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"];
   const toggleMeal = (mealId: number) => {
     const mealIds = assignedMealIds.includes(mealId) ? assignedMealIds.filter((id) => id !== mealId) : [...assignedMealIds, mealId];
@@ -1894,6 +2778,59 @@ function VendorFields({ vendor, products, meals, onChange }: { vendor: Omit<Vend
                   <label className="block">Vendor price (₦)
                     <input type="number" min={meal.price > 0 ? 0 : 0.01} step="0.01" aria-label={`${meal.name} vendor price`} placeholder={meal.price > 0 ? `Base ₦${meal.price.toLocaleString()}` : "Required vendor price"} value={assignedMealPrices[meal.id] ?? ""} onChange={(event) => onChange({ ...vendor, mealPrices: { ...assignedMealPrices, [meal.id]: event.target.value === "" ? null : Number(event.target.value) } })} className="mt-1 w-full rounded border border-green-200 px-2 py-1.5 text-sm text-gray-900" />
                   </label>
+                  {meal.category === "rice" && (
+                    <fieldset className="rounded border border-green-100 p-2">
+                      <legend className="font-semibold">Protein &amp; side prices</legend>
+                      <div className="grid grid-cols-2 gap-1">
+                        {mealAddonNames.map((name) => {
+                          const currentPrices = assignedMealAddonPrices[meal.id] ?? {};
+                          const defaults: Record<string, number> = { Chicken: 3500, "Goat Meat": 2500, Beef: 2500, Fish: 2000, "Fried Plantain": 500, Salad: 700 };
+                          return (
+                            <label key={name} className="block">{name}
+                              <input type="number" min="0" step="0.01" value={currentPrices[name] ?? ""} placeholder={`₦${defaults[name].toLocaleString()}`} onChange={(event) => onChange({
+                                ...vendor,
+                                mealAddonPrices: {
+                                  ...assignedMealAddonPrices,
+                                  [meal.id]: {
+                                    ...currentPrices,
+                                    [name]: event.target.value === "" ? 0 : Number(event.target.value),
+                                  },
+                                },
+                              })} className="mt-1 w-full rounded border border-green-200 px-2 py-1 text-xs text-gray-900" />
+                            </label>
+                          );
+                        })}
+                        {meal.name === "Rice & Stew" && (() => {
+                          const currentPrices = assignedMealAddonPrices[meal.id] ?? {};
+                          return (
+                            <label className="block">Parboiled Beans
+                              <input
+                                type="number"
+                                min="0"
+                                step="0.01"
+                                value={currentPrices["Parboiled Beans"] ?? ""}
+                                placeholder="₦500 default"
+                                aria-label="Parboiled Beans vendor price for Rice & Stew"
+                                onChange={(event) => {
+                                  const nextPrices = { ...currentPrices };
+                                  if (event.target.value === "") delete nextPrices["Parboiled Beans"];
+                                  else nextPrices["Parboiled Beans"] = Number(event.target.value);
+                                  onChange({
+                                    ...vendor,
+                                    mealAddonPrices: {
+                                      ...assignedMealAddonPrices,
+                                      [meal.id]: nextPrices,
+                                    },
+                                  });
+                                }}
+                                className="mt-1 w-full rounded border border-green-200 px-2 py-1 text-xs text-gray-900"
+                              />
+                            </label>
+                          );
+                        })()}
+                      </div>
+                    </fieldset>
+                  )}
                   <fieldset><legend className="font-semibold">Available days</legend><div className="mt-1 flex flex-wrap gap-x-2 gap-y-1">{onboardingDays.map((day) => {
                     const days = Array.isArray(assignedMealDays[meal.id]) ? assignedMealDays[meal.id] : defaultMealDays;
                     return <label key={day} className="flex items-center gap-1"><input type="checkbox" checked={days.includes(day)} onChange={(event) => onChange({ ...vendor, mealDays: { ...assignedMealDays, [meal.id]: event.target.checked ? [...days, day] : days.filter((entry) => entry !== day) } })} />{day.slice(0, 3)}</label>;

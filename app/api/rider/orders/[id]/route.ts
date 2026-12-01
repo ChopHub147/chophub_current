@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { getAuthenticatedRider } from "@/lib/rider-auth";
 import { supabaseAdminRequest } from "@/lib/supabase-admin";
+import { updateOrderWithAudit } from "@/lib/order-status-audit";
 
 const riderStatuses = ["pickup_in_progress", "items_collected", "out_for_delivery", "delivered", "exception"] as const;
 type RouteContext = { params: Promise<{ id: string }> };
@@ -45,18 +46,24 @@ export async function PATCH(request: Request, { params }: RouteContext) {
       return NextResponse.json({ error: "That delivery status change is not allowed." }, { status: 409 });
     }
 
-    const [order] = await supabaseAdminRequest<Array<Record<string, unknown>>>(`orders?id=eq.${encodeURIComponent(id)}&rider_id=eq.${rider.id}`, {
-      method: "PATCH",
-      headers: { Prefer: "return=representation" },
-      body: JSON.stringify({ status }),
+    const result = await updateOrderWithAudit({
+      orderId: existingOrder.id,
+      expectedStatus: existingOrder.status,
+      updates: { status },
+      actor: { type: "rider", id: rider.id, name: rider.name },
+      eventType: "status_updated",
+      note: `Rider updated delivery status to ${status.replaceAll("_", " ")}.`,
     });
-    if (!order) return NextResponse.json({ error: "Order could not be updated" }, { status: 500 });
     if (status === "delivered") {
       await supabaseAdminRequest(`riders?id=eq.${rider.id}`, { method: "PATCH", body: JSON.stringify({ availability: "available" }) });
     }
-    return NextResponse.json({ order });
+    return NextResponse.json({ order: result.order, event: result.event });
   } catch (error) {
     console.error("Rider order PATCH failed", error);
+    const message = error instanceof Error ? error.message : "";
+    if (message.includes("Order changed") || message.includes("no longer assigned")) {
+      return NextResponse.json({ error: "This order changed or was reassigned. Refresh and try again." }, { status: 409 });
+    }
     return NextResponse.json({ error: "Failed to update rider order" }, { status: 500 });
   }
 }

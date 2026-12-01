@@ -71,8 +71,8 @@ export async function POST(request: Request) {
   }
   return NextResponse.json(await supabaseAdminRequest("products", {
     method: "POST",
-    headers: { Prefer: "return=representation" },
-    body: JSON.stringify({ id, ...fields }),
+    headers: { Prefer: "resolution=merge-duplicates,return=representation" },
+    body: JSON.stringify({ id, ...fields, is_deleted: false }),
   }));
 }
 
@@ -85,10 +85,19 @@ export async function PATCH(request: Request) {
   if (!id || Object.keys(fields).length === 0) {
     return NextResponse.json({ error: "A product id and at least one valid field are required" }, { status: 400 });
   }
-  return NextResponse.json(await supabaseAdminRequest(`products?id=eq.${encodeURIComponent(id)}`, {
+  const updated = await supabaseAdminRequest<Array<Record<string, unknown>>>(`products?id=eq.${encodeURIComponent(id)}`, {
     method: "PATCH",
     headers: { Prefer: "return=representation" },
     body: JSON.stringify(fields),
+  });
+  if (updated.length > 0) return NextResponse.json(updated);
+  if (!fields.name || !fields.category || !fields.section || !fields.unit || fields.price === undefined) {
+    return NextResponse.json({ error: "The product does not exist and cannot be created from a partial update." }, { status: 404 });
+  }
+  return NextResponse.json(await supabaseAdminRequest("products", {
+    method: "POST",
+    headers: { Prefer: "resolution=merge-duplicates,return=representation" },
+    body: JSON.stringify({ id, ...fields, is_deleted: false }),
   }));
 }
 
@@ -96,6 +105,28 @@ export async function DELETE(request: Request) {
   if (!(await requireAdmin())) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   const id = new URL(request.url).searchParams.get("id");
   if (!id) return NextResponse.json({ error: "A product id is required" }, { status: 400 });
-  await supabaseAdminRequest(`products?id=eq.${encodeURIComponent(id)}`, { method: "DELETE" });
+  let body: ProductPayload = {};
+  try {
+    body = (await request.json()) as ProductPayload;
+  } catch {
+    // Existing products can still be removed without a request body.
+  }
+  if (typeof body.id === "string" && body.id !== id) return NextResponse.json({ error: "The product id does not match the request." }, { status: 400 });
+  const hidden = await supabaseAdminRequest<Array<Record<string, unknown>>>(`products?id=eq.${encodeURIComponent(id)}`, {
+    method: "PATCH",
+    headers: { Prefer: "return=representation" },
+    body: JSON.stringify({ is_deleted: true }),
+  });
+  if (hidden.length > 0) return NextResponse.json({ success: true });
+
+  const fields = productFields(body);
+  if (!fields.name || !fields.category || !fields.section || !fields.unit || fields.price === undefined) {
+    return NextResponse.json({ error: "The product could not be found." }, { status: 404 });
+  }
+  await supabaseAdminRequest("products", {
+    method: "POST",
+    headers: { Prefer: "resolution=merge-duplicates,return=representation" },
+    body: JSON.stringify({ id, ...fields, is_deleted: true }),
+  });
   return NextResponse.json({ success: true });
 }

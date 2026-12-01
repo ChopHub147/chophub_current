@@ -11,7 +11,7 @@ export async function POST(request: Request) {
     if (result.status === "not_found") return NextResponse.json({ error: "We could not find this order." }, { status: 404 });
     if (result.status === "mismatch") return NextResponse.json({ error: "The payment does not match this order. Please contact ChopHub." }, { status: 409 });
     if (result.status === "failed") return NextResponse.json({ error: "Payment was not completed." }, { status: 402 });
-    return NextResponse.json({ status: result.status, orderId: result.orderId, totalAmount: result.totalAmount });
+    return NextResponse.json({ status: result.status, orderId: result.orderId, totalAmount: result.totalAmount, receivedAmount: result.receivedAmount });
   } catch (error) {
     console.error("Paystack verification failed", error);
     return NextResponse.json({ error: "We could not verify your payment yet. Refresh to try again." }, { status: 502 });
