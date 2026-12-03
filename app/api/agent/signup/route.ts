@@ -13,13 +13,15 @@ const genericResponse = () => NextResponse.json({
 function verificationUrl(requestUrl: string, token: string) {
   const configuredOrigin = process.env.NEXT_PUBLIC_SITE_URL;
   const vercelHost = process.env.VERCEL_URL;
-  const origin = configuredOrigin
-    ? new URL(configuredOrigin).origin
-    : vercelHost
-      ? `https://${vercelHost}`
-      : process.env.NODE_ENV === "production"
-        ? "https://www.chophub.ng"
-        : new URL(requestUrl).origin;
+  const origin = process.env.VERCEL_ENV === "production"
+    ? "https://www.chophub.ng"
+    : configuredOrigin
+      ? new URL(configuredOrigin).origin
+      : vercelHost
+        ? `https://${vercelHost}`
+        : process.env.NODE_ENV === "production"
+          ? "https://www.chophub.ng"
+          : new URL(requestUrl).origin;
   return new URL(`/api/agent/verify?token=${encodeURIComponent(token)}`, origin).toString();
 }
 
